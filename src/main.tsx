@@ -1,7 +1,9 @@
 import { createRoot } from "react-dom/client";
+import { installDesktopContextMenuGuard } from "./desktopContextMenu";
 import { readTheme } from "./theme";
 import "./App.css";
 
+installDesktopContextMenuGuard();
 document.documentElement.dataset.theme = readTheme();
 const overlay = new URLSearchParams(location.search).get("view") === "overlay";
 document.body.className = overlay ? "overlay" : "settings";

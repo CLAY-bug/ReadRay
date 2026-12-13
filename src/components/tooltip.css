@@ -1,0 +1,58 @@
+:root {
+  --popup-bg: color-mix(in srgb, var(--base) 92%, var(--ink));
+  --popup-shadow: 0 2px 5px #070e1917, 0 10px 26px -6px #05091252;
+}
+:root[data-theme="apple"], :root[data-theme="notion"] { --popup-bg: white; }
+@media (prefers-color-scheme: light) {
+  :root[data-theme="readray"] { --popup-bg: #fffef9; }
+}
+.tooltip {
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(260px, 100vw - 20px);
+  padding: 6px 10px;
+  border: 1px solid var(--edge);
+  border-radius: min(var(--panel-radius), 10px);
+  background: var(--popup-bg);
+  box-shadow: var(--popup-shadow);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  transform-origin: var(--tip-center) top;
+  animation: hint-in 130ms var(--ease);
+}
+.tooltip::before {
+  content: "";
+  position: absolute;
+  left: clamp(12px, var(--tip-center), 100% - 12px);
+  top: -1px;
+  width: 7px;
+  height: 7px;
+  background: inherit;
+  border: solid var(--edge);
+  border-width: 1px 0 0 1px;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.tooltip[data-side="above"] { transform-origin: var(--tip-center) bottom; }
+.tooltip[data-side="above"]::before {
+  top: 100%;
+  transform: translate(-50%, -42%) rotate(225deg);
+}
+.tooltip[data-side="left"] { transform-origin: right center; }
+.tooltip[data-side="left"]::before {
+  top: 50%;
+  left: 100%;
+  transform: translate(-56%, -50%) rotate(135deg);
+}
+.overlay .tooltip { user-select: none; }
+.overlay .tooltip-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+@keyframes hint-in { from { opacity: 0; transform: scale(.97); } }

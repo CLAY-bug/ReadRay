@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Icon from "./Icon";
-import { themes, useTheme, type Theme } from "../theme";
-import ExplanationResultContent from "./ExplanationResultContent";
-import { useMotion } from "../theme";
+import { themes, useMotion, useTheme, type Theme } from "../theme";
+import SettingsPreview from "./SettingsPreview";
+import Tooltip from "./Tooltip";
 import { directCaptureEnabled, saveDirectCapture } from "../reading";
 import { languages, useTargetLanguage, type TargetLanguage } from "../language";
 import "./settings.css";
@@ -19,13 +19,6 @@ type Settings = {
   captureError: string | null;
   model: string;
   keySource: "credential" | "environment" | "none";
-};
-// Local examples only. Changing a setting must never trigger a translation.
-const preview = {
-  "zh-Hans": {source:"make it", meaning:"成功到达", example:"We made it to the top.", translation:"我们成功登顶了。"},
-  en: {source:"成功到达", meaning:"make it", example:"我们成功登顶了。", translation:"We made it to the top."},
-  ja: {source:"成功到达", meaning:"たどり着く", example:"我们成功登顶了。", translation:"私たちは山頂にたどり着きました。"},
-  ko: {source:"成功到达", meaning:"무사히 도착하다", example:"我们成功登顶了。", translation:"우리는 정상에 무사히 도착했습니다."},
 };
 type Recording = { binding: Binding | null; error: string | null };
 type Action = "set_shortcut" | "save_api_key" | "clear_api_key";
@@ -56,7 +49,6 @@ export default function SettingsPage() {
   const [theme, saveTheme] = useTheme();
   const [language, saveLanguage] = useTargetLanguage();
   const target = language === "auto" ? "zh-Hans" : language;
-  const sample = preview[target];
   const [settings, setSettings] = useState<Settings>();
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState<Action>();
@@ -69,12 +61,18 @@ export default function SettingsPage() {
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, []);
-  const [expanded, setExpanded] = useState(false);
-  const [keyMode, setKeyMode] = useState<"saved" | "edit" | "remove">("saved");
+  const [keyMode, setKeyMode] = useState<"collapsed" | "saved" | "edit" | "remove">("collapsed");
+  const keyPanel = useRef<HTMLElement>(null);
+  const keyToggle = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const configured = settings && settings.keySource !== "none";
   const fromEnvironment = settings?.keySource === "environment";
+  const keyExpanded = !configured || keyMode !== "collapsed";
+
+  useLayoutEffect(() => {
+    if (keyMode === "saved") keyPanel.current?.scrollIntoView({ block: "nearest" });
+  }, [keyMode]);
 
   const refresh = useCallback(async () => {
     setSettings(await invoke<Settings>("get_settings"));
@@ -101,7 +99,7 @@ export default function SettingsPage() {
       await invoke(command, args);
       if (command !== "set_shortcut") {
         setKey("");
-        setKeyMode("saved");
+        setKeyMode("collapsed");
       }
       await refresh();
       setStatus(message);
@@ -157,10 +155,11 @@ export default function SettingsPage() {
     }
   }
 
-  function cancelKeyChange() {
-    setKeyMode("saved");
+  function showKeyActions(mode: "collapsed" | "saved") {
+    setKeyMode(mode);
     setKey("");
     resetFeedback();
+    keyToggle.current?.focus({ preventScroll: true });
   }
 
   const disabled = Boolean(busy) || recording;
@@ -168,7 +167,7 @@ export default function SettingsPage() {
     <div className="preferences">
       <TitleBar />
       <div className="settings-body">
-        <div className="settings-content">
+        <div className="settings-content" data-setup={settings?.keySource === "none" || undefined}>
           <div className="brand">
             <img src="/branding/readray-startup-icon.png" width="56" height="56" alt="" />
             <h1>ReadRay</h1>
@@ -177,7 +176,10 @@ export default function SettingsPage() {
 
           <fieldset className="theme-picker" disabled={recording}>
             <legend>外观主题</legend>
-            <div className="theme-options">
+            <div className="theme-options" style={{
+              "--theme-index": themes.findIndex(option => option.id === theme),
+              "--theme-count": themes.length,
+            } as CSSProperties}>
               {themes.map(option => (
                 <label key={option.id}>
                   <input type="radio" name="theme" value={option.id} checked={theme === option.id}
@@ -208,7 +210,11 @@ export default function SettingsPage() {
                     try { saveLanguage(event.currentTarget.value as TargetLanguage); }
                     catch { setError("无法保存目标语言，请检查应用的本地存储。"); }
                   }}>
-                  {Object.entries(languages).map(([code, label]) => <option value={code} key={code}>{label}</option>)}
+                  {Object.entries(languages).map(([code, label]) => (
+                    <option key={code} data-code={code === "auto" ? undefined : code.slice(0, 2).toUpperCase()} value={code}>
+                      {label}
+                    </option>
+                  ))}
                 </select>
                 <Icon name="down" size={14} />
               </div>
@@ -216,27 +222,48 @@ export default function SettingsPage() {
           </section>
 
           <section className="setting">
-            {[false,true].map(shot => {
+            {[false, true].map(shot => {
+              const id = shot ? "capture-shortcut" : "selection-shortcut";
               const active = recording && captureKey.current === shot;
               const problem = shot ? settings?.captureError : settings?.shortcutError;
               return <div className="hotkey" key={String(shot)}>
                 <div className="setting-row">
                   <span className="tile keyboard"><Icon name={shot ? "scan" : "keyboard"} size={18} /></span>
-                  <h2>{shot ? "截图快捷键" : "划词快捷键"}</h2>
-                  <button className="shortcut" disabled={!!busy || !settings || (recording && !active)}
-                    onClick={() => void record(shot)} aria-pressed={active} title={active ? "取消录制" : "点击录制新的快捷键"}>
+                  <div className="shortcut-name">
+                    <h2 id={id + "-title"}>{shot ? "截图快捷键" : "划词快捷键"}</h2>
+                    {active && <p className="record-help" role="status">按组合键{!shot && "或双击左 Alt"}，按 Esc 取消</p>}
+                  </div>
+                  <button className="shortcut" id={id} aria-labelledby={id + "-title " + id}
+                    disabled={!!busy || !settings || (recording && !active)}
+                    onClick={() => void record(shot)} aria-pressed={active} data-hint={active ? undefined : "更改快捷键"}>
                     {active ? <>取消录制 <Icon name="close" /></> :
                       <>{settings && <Shortcut binding={shot ? settings.captureBinding : settings.binding} />}<Icon name="edit" size={14} /></>}
                   </button>
                 </div>
-                {active && <p className="record-help" role="status">按组合键{!shot && "或双击左 Alt"}，按 Esc 取消。</p>}
                 {problem && !active && <p className="shortcut-error">{problem}</p>}
               </div>;
             })}
+            <label className="capture-option">
+              <span>
+                <span id="capture-title">手动框选后直接翻译</span>
+                <span id="capture-help">开启后跳过预览，将框选图片发送给 DeepSeek</span>
+              </span>
+              <input type="checkbox" role="switch" aria-labelledby="capture-title" aria-describedby="capture-help"
+                checked={direct} disabled={disabled} onChange={e => {
+                  resetFeedback();
+                  try { saveDirectCapture(e.target.checked); setDirect(e.target.checked); }
+                  catch { setError("无法保存截图偏好。"); }
+                }} />
+            </label>
           </section>
 
-          <section className="setting" aria-labelledby="api-title">
-            <div className="setting-row">
+          <section className="setting key-panel" ref={keyPanel} aria-labelledby="api-title"
+            onKeyDown={e => {
+              if (e.key === "Escape" && configured && keyExpanded && !disabled) {
+                showKeyActions(keyMode === "saved" ? "collapsed" : "saved");
+              }
+            }}>
+            <div className="setting-row key-header">
               <span className="tile service"><Icon name="key" size={18} /></span>
               <div className="service-name">
                 <h2 id="api-title">DeepSeek API Key</h2>
@@ -245,15 +272,20 @@ export default function SettingsPage() {
               <small className={configured ? "configured" : ""}>
                 {!settings ? "读取中" : fromEnvironment ? "环境变量" : configured ? "已配置" : "未配置"}
               </small>
+              {configured && <button className="key-toggle" ref={keyToggle} disabled={disabled}
+                aria-label="管理 DeepSeek API Key" aria-expanded={keyExpanded} aria-controls="key-controls"
+                onClick={() => showKeyActions(keyExpanded ? "collapsed" : "saved")}>
+                <Icon name="down" />
+              </button>}
             </div>
-            <div className="key-controls">
-              {configured && keyMode === "saved" ? (
+            <div className="key-controls" id="key-controls" hidden={!keyExpanded || !settings}>
+              {configured && (keyMode === "saved" || keyMode === "collapsed") ? (
                 <>
                   <span className="saved-key" aria-label="密钥已隐藏">
                     <Icon name="key" /><span aria-hidden="true">••••••••••••</span>
                   </span>
                   <button disabled={disabled} onClick={() => { resetFeedback(); setKeyMode("edit"); }}>更换密钥</button>
-                  <button className="delete" disabled={disabled} aria-label="移除密钥" title="移除密钥"
+                  <button className="delete" disabled={disabled} aria-label="移除密钥" data-hint={fromEnvironment ? "停用环境密钥" : "移除密钥"}
                     onClick={() => { resetFeedback(); setKeyMode("remove"); }}>
                     <Icon name="trash" />
                   </button>
@@ -261,7 +293,7 @@ export default function SettingsPage() {
               ) : configured && keyMode === "remove" ? (
                 <>
                   <span>{fromEnvironment ? "停用环境密钥？" : "移除已保存的密钥？"}</span>
-                  <button disabled={disabled} onClick={cancelKeyChange}>取消</button>
+                  <button disabled={disabled} onClick={() => showKeyActions("saved")}>取消</button>
                   <button className="danger" disabled={disabled} onClick={() =>
                     void change("clear_api_key", {}, fromEnvironment ? "已停用环境密钥" : "已移除密钥")
                   }>确认移除</button>
@@ -276,10 +308,9 @@ export default function SettingsPage() {
                     <input type="password" aria-labelledby="api-title" autoComplete="off" spellCheck={false}
                       maxLength={2048} autoFocus={keyMode === "edit"} disabled={disabled}
                       placeholder={configured ? "粘贴新密钥" : "粘贴 API Key"} value={key}
-                      onChange={e => { setKey(e.target.value); resetFeedback(); }}
-                      onKeyDown={e => { if (e.key === "Escape" && configured) cancelKeyChange(); }} />
+                      onChange={e => { setKey(e.target.value); resetFeedback(); }} />
                   </label>
-                  {configured && <button type="button" disabled={disabled} onClick={cancelKeyChange}>取消</button>}
+                  {configured && <button type="button" disabled={disabled} onClick={() => showKeyActions("saved")}>取消</button>}
                   <button className="primary" disabled={!key.trim() || disabled}>
                     {busy === "save_api_key" ? "验证中…" : "验证并保存"}
                   </button>
@@ -288,40 +319,35 @@ export default function SettingsPage() {
             </div>
           </section>
 
-          <label className="direct-option">
-            <input type="checkbox" checked={direct} disabled={disabled} onChange={e => {
-              try { saveDirectCapture(e.target.checked); setDirect(e.target.checked); }
-              catch { setError("无法保存截图偏好。"); }
-            }}/>
-            手动框选后直接发送给 DeepSeek 翻译
-          </label>
-          <div className="privacy">
-            <Icon name="shield" />
-            <p>选区与必要语境会发送给 DeepSeek。固定区域、粘贴或拖入的图片仅在预览确认后发送。<br />
-              点击朗读时优先播放已有音频。需要合成时，只将朗读文字发给 DeepSeek TTS（海星女声），按字符计费。<br />
-              {fromEnvironment ? "当前使用环境密钥" : "密钥由 Windows 凭据管理器保存"}，翻译和语音仅缓存在内存中，退出时清空。</p>
-          </div>
+          <details className="privacy" onToggle={e => {
+            if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: "nearest" });
+          }}>
+            <summary>
+              <Icon name="shield" size={17} />
+              <span>数据与隐私</span>
+              <span>DeepSeek 在线翻译 · 语音合成按字符计费</span>
+              <Icon name="down" />
+            </summary>
+            <dl>
+              <dt>翻译数据</dt>
+              <dd>选区与必要语境会发送给 DeepSeek。固定区域、粘贴或拖入的图片仅在预览确认后发送。</dd>
+              <dt>语音服务</dt>
+              <dd>预览示例离线播放。朗读优先使用已有音频，仅在合成时将朗读文字发给 DeepSeek TTS（海星女声），按字符计费。</dd>
+              <dt>本地存储</dt>
+              <dd>{fromEnvironment ? "当前使用环境密钥" : "密钥由 Windows 凭据管理器保存"}。翻译和语音仅缓存在内存中，退出时清空。</dd>
+            </dl>
+          </details>
         </div>
-        <aside className="preview">
-          <div className="preview-title"><i className="fold"/>实时预览</div>
-          <div className="preview-stage">
-            <article className="card" data-stage="result" key={theme}>
-              <ExplanationResultContent pin={<span className="pin" aria-hidden="true"><Icon name="pin" size={18}/></span>}
-                expanded={expanded} toggle={() => setExpanded(!expanded)} highlightText={sample.source}
-                result={{kind:"phrase",sourceText:sample.source,learningTargetText:sample.source,
-                  targetLanguage:target, basicMeaning:sample.meaning,
-                  examples:[{en:sample.example,zh:sample.translation}]}}/>
-            </article>
-          </div>
-          <label className="motion"><input type="checkbox" checked={motion}
-            onChange={() => {try {setMotion(!motion);} catch {setError("无法保存动画设置。");}}}/>减少动态效果</label>
-        </aside>
+        <SettingsPreview target={target} motion={motion} toggleMotion={() => {
+          try { setMotion(!motion); } catch { setError("无法保存动画设置。"); }
+        }} />
       </div>
       <footer aria-live="polite">
         {error ? <span className="error" role="alert"><Icon name="alert" />{error}</span> :
           status ? <span className="success"><Icon name="check" />{status}</span> :
           <span><Icon name="tray" />关闭设置后，ReadRay 仍在系统托盘运行</span>}
       </footer>
+      <Tooltip />
     </div>
   );
 }

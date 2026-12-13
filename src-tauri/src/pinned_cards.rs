@@ -170,6 +170,7 @@ pub(crate) async fn promote_overlay_to_pinned_card(
         WebviewUrl::App("index.html?view=overlay".into()),
     )
     .title("ReadRay Overlay")
+    .devtools(false)
     .inner_size(430.0, 92.0)
     .disable_drag_drop_handler()
     .min_inner_size(120.0, 48.0)

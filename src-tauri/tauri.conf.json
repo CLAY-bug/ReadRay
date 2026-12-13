@@ -15,6 +15,7 @@
         "label": "overlay",
         "title": "ReadRay · 划词翻译",
         "url": "index.html?view=overlay",
+        "devtools": false,
         "width": 430,
         "height": 92,
         "dragDropEnabled": false,

@@ -8,7 +8,7 @@ use std::{
 };
 use tauri::{async_runtime::Mutex as AsyncMutex, ipc::Response, Emitter, WebviewWindow};
 
-// 24 kHz、16 位、单声道。普通卡、固定卡和设置预览共享一份音频。
+// 24 kHz、16 位、单声道。普通卡、固定卡和本地预览共用一个播放器。
 const VOICE: &str = "stella";
 const BUDGET: usize = 8 * 1024 * 1024;
 const MAX_CLIP: usize = 2 * 1024 * 1024;
@@ -17,6 +17,24 @@ const STOPPED: &str = "speech_stopped";
 const INVALID: &str = "未收到完整语音，请重试。";
 type Pcm = Arc<[u8]>;
 static PLAYER: LazyLock<Mutex<Player>> = LazyLock::new(Default::default);
+
+// 预览录音与前端读取同一份文本。只允许逐字匹配，不能回退到付费合成。
+macro_rules! preview_clip {
+    ($name:literal) => {
+        (
+            include_str!(concat!("../../src/assets/preview/", $name, ".txt")),
+            include_bytes!(concat!("../../src/assets/preview/", $name, ".pcm")),
+        )
+    };
+}
+const PREVIEW_CLIPS: &[(&str, &[u8])] = &[
+    preview_clip!("word"),
+    preview_clip!("sentence"),
+    preview_clip!("word-ja"),
+    preview_clip!("sentence-ja"),
+    preview_clip!("word-ko"),
+    preview_clip!("sentence-ko"),
+];
 
 fn spoken_text(text: &str) -> Result<String, String> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -211,16 +229,24 @@ struct Player {
 }
 
 impl Player {
-    fn begin(&mut self, owner: Owner, text: String) {
-        if let Some(active) = self.active.as_mut() {
-            // 新卡片点了同一句，接手正在合成的流，从头播放，不再付费请求。
-            if active.text == text && active.offset < MAX_CLIP.saturating_sub(FRAME) {
-                active.owner = owner;
-                active.offset = 0;
-                return;
+    fn begin(&mut self, owner: Owner, text: String) -> Result<(), String> {
+        let ready = if owner.window == "settings" {
+            let &(_, bytes) = PREVIEW_CLIPS
+                .iter()
+                .find(|(source, _)| source.trim() == text)
+                .ok_or("没有对应的预览录音。")?;
+            Some(Pcm::from(bytes))
+        } else {
+            if let Some(active) = self.active.as_mut() {
+                // 新卡片点了同一句，接手正在合成的流，从头播放，不再付费请求。
+                if active.text == text && active.offset < MAX_CLIP.saturating_sub(FRAME) {
+                    active.owner = owner;
+                    active.offset = 0;
+                    return Ok(());
+                }
             }
-        }
-        let ready = self.cache.get(&text);
+            self.cache.get(&text)
+        };
         self.active = Some(Playback {
             owner,
             text,
@@ -231,6 +257,7 @@ impl Player {
                 ..Default::default()
             })),
         });
+        Ok(())
     }
 
     fn active(&self, owner: &Owner) -> Result<&Playback, String> {
@@ -293,7 +320,7 @@ pub fn begin_speech(window: WebviewWindow, token: u32, text: String) -> Result<(
     let text = spoken_text(&text)?;
     let mut player = state()?;
     let old = player.active.as_ref().map(|active| active.owner.clone());
-    player.begin(owner(&window, token), text);
+    player.begin(owner(&window, token), text)?;
     drop(player);
     notify_stop(&window, old);
     Ok(())
@@ -434,7 +461,7 @@ mod tests {
                 .is_empty());
             let mut player = Player::default();
             player.cache.insert("word", stream.ready.unwrap());
-            player.begin(owner_at("overlay"), "word".into());
+            player.begin(owner_at("overlay"), "word".into()).unwrap();
             let mut replay = player.active.as_ref().unwrap().stream.lock().await;
             assert_eq!(replay.read(0, offline()).await.unwrap(), first);
             assert_eq!(replay.read(FRAME, offline()).await.unwrap(), vec![7, 7]);
@@ -443,6 +470,38 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty());
+        });
+    }
+
+    #[test]
+    fn settings_can_only_play_bundled_examples_and_never_polls_tts() {
+        block_on(async {
+            let mut player = Player::default();
+            let owner = owner_at("settings");
+            assert!(player.begin(owner.clone(), "unknown".into()).is_err());
+            assert!(player.active.is_none());
+            assert_eq!(PREVIEW_CLIPS.len(), 6);
+            for &(text, clip) in PREVIEW_CLIPS {
+                let text = spoken_text(text).unwrap();
+                player.begin(owner_at("overlay"), text.clone()).unwrap();
+                player.begin(owner.clone(), text).unwrap();
+                let mut stream = player.active(&owner).unwrap().stream.lock().await;
+                let mut offset = 0;
+                loop {
+                    let frame = stream
+                        .read(offset, async { panic!("unexpected TTS") })
+                        .await
+                        .unwrap();
+                    if frame.is_empty() {
+                        break;
+                    }
+                    offset += frame.len();
+                }
+                assert!(offset > FRAME);
+                assert_eq!(offset, clip.len());
+                assert_eq!(stream.ready.as_deref(), Some(clip));
+            }
+            assert!(player.cache.entries.is_empty());
         });
     }
 
@@ -483,19 +542,19 @@ mod tests {
         let mut player = Player::default();
         let a = owner_at("overlay");
         let b = owner_at("overlay-query-1");
-        player.begin(a.clone(), "you".into());
+        player.begin(a.clone(), "you".into()).unwrap();
         let (abort, _) = AbortHandle::new_pair();
         let stream = player.active(&a).unwrap().stream.clone();
         let active = player.active.as_mut().unwrap();
         active.offset = FRAME;
         active.abort = Some(abort.clone());
-        player.begin(b.clone(), "you".into());
+        player.begin(b.clone(), "you".into()).unwrap();
         player.stop(&a);
         assert!(player.active(&a).is_err());
         assert!(Arc::ptr_eq(&stream, &player.active(&b).unwrap().stream));
         assert_eq!(player.active(&b).unwrap().offset, 0);
         assert!(!abort.is_aborted());
-        player.begin(a.clone(), "where are you".into());
+        player.begin(a.clone(), "where are you".into()).unwrap();
         assert!(abort.is_aborted());
         player.stop(&a);
         assert!(player.active.is_none());

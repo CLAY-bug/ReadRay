@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300" preserveAspectRatio="none">
+  <!-- Alpha mask for the rounded, folded tip of the ReadRay mark. -->
+  <defs>
+    <path id="edge" d="M-40 10 530 206 Q596 239 530 260 L100 334"/>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse" x1="290" y1="140" x2="246" y2="256">
+      <stop stop-color="white" stop-opacity=".31"/>
+      <stop offset=".2" stop-color="white" stop-opacity=".13"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".48" stop-color="white" stop-opacity=".1"/>
+      <stop offset=".87" stop-color="white" stop-opacity=".55"/>
+      <stop offset="1" stop-color="white"/>
+    </linearGradient>
+    <filter id="haze" x="-20%" y="-30%" width="140%" height="160%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <filter id="soft">
+      <feGaussianBlur stdDeviation="2.4"/>
+    </filter>
+  </defs>
+  <path d="M-40 10 530 206 Q596 239 530 260 L100 334 H-40Z" fill="url(#face)" filter="url(#soft)"/>
+  <g fill="none" stroke="url(#rim)">
+    <use href="#edge" stroke-width="26" opacity=".42" filter="url(#haze)"/>
+    <use href="#edge" stroke-width="6" opacity=".68" filter="url(#soft)"/>
+    <use href="#edge" stroke-width="1.4" opacity=".58"/>
+  </g>
+</svg>

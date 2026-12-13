@@ -17,6 +17,7 @@ type Props = {
   imageMode?: ImageMode;
   pin?: ReactNode;
   activity?: ReactNode;
+  previewSpeech?: string;
   result: ExplanationResult;
   highlightText?: string;
 };
@@ -81,33 +82,29 @@ export function readingActions(result: ExplanationResult) {
 
 export default function ExplanationResultContent({
   result, highlightText, expanded = true, toggle, lookup, back, imageMode, pin, reading = false,
-  openBlocks = [], toggleBlock, activity,
+  openBlocks = [], toggleBlock, activity, previewSpeech,
 }: Props) {
   const [phrase, setPhrase] = useState<Phrase>();
   const extract = imageMode === "extract";
   const long = result.kind === "sentence" || result.kind === "paragraph";
   const blocks = result.kind === "sentence" && imageMode === "translate" ? result.blocks : undefined;
   const reader = reading && long && (expanded || extract || !!blocks?.length);
-  const label = imageMode ? "识别原文" : long ? "原文" : "详细释义";
+  const sentencePreview = result.kind === "sentence" && !!previewSpeech;
+  const label = sentencePreview ? "详细解析" : imageMode ? "识别原文" : long ? "原文" : "详细释义";
   const { output, speechText } = readingActions(result);
 
   // Keep the same audio control mounted while changing the scroll layout.
-  const details = long ? [label, result.keyPoints.length && "关键表达", (result.kind === "sentence" ? result.explanation : result.summary) && "理解"] :
-    ["原文", result.kind === "word" && result.phrases.length && "常见搭配",
-      result.kind === "word" && result.nearMeanings.length && "近义辨析",
-      result.kind === "phrase" && result.composition && "结构", result.examples.length && "例句"];
   const footer = activity ?? ((!extract || reader) && (
     <div className="result-tools">
-      {back && <button className="tool return" title="返回原卡片 · Esc" onClick={back}><Icon name="back" />整句</button>}
+      {back && <button className="tool return" data-hint="返回 · Esc" aria-keyshortcuts="Escape" onClick={back}><Icon name="back" />整句</button>}
       {extract ? <SourceTools text={result.sourceText} /> : <>
-        <Speak text={speechText} />
+        <Speak text={previewSpeech ?? speechText} preview={!!previewSpeech} />
         <Copy text={output} label={blocks ? "复制完整译文" : "复制译文"} />
       </>}
       {reader && (expanded || extract) && lookup && <div className="reading-lookup">
         <LookupAction phrase={phrase} text={result.sourceText} lookup={lookup} />
       </div>}
-      {!extract && toggle && <button className="tool opener" onClick={toggle} aria-expanded={expanded}
-        title={expanded ? "收起详情" : "展开" + details.filter(Boolean).join("、")}>
+      {!extract && toggle && <button className="tool opener" onClick={toggle} aria-expanded={expanded}>
         {expanded ? "收起" : label}<Icon name="down" size={14} />
       </button>}
     </div>
@@ -118,6 +115,28 @@ export default function ExplanationResultContent({
     const note = sentence ? result.explanation : result.summary;
     const original = <Source text={result.sourceText} lookup={lookup}
       onPhrase={reader ? setPhrase : undefined} spokenInFooter={extract ? undefined : speechText} />;
+    const notes = expanded && <>
+      <Terms title="关键表达" icon="link"
+        items={result.keyPoints.map(item => [item.expression, item.meaning])} />
+      {note && <Section icon="quote" title={sentence ? "理解" : "概括"}><p>{note}</p></Section>}
+    </>;
+    // 设置页要让示例语言始终可见，只有解析随开关折叠。
+    if (sentencePreview) {
+      return <div className="explanation preview-sentence">
+        <div className="result-body" tabIndex={0} aria-label="双语预览">
+          <div className="preview-original" role="group" aria-label="原文">
+            {original}
+            <div className="preview-original-tools">
+              {pin}
+              <Copy text={result.sourceText} label="复制原文" />
+            </div>
+          </div>
+          <p className="translation" lang={result.targetLanguage} aria-label="译文">{result.translation}</p>
+          {notes}
+        </div>
+        {footer}
+      </div>;
+    }
     const body = (
       <div className="result-body" tabIndex={reader ? 0 : undefined} aria-label={reader ? "阅读内容" : undefined}>
         {extract ? (reader ? original : <Section icon="lines" title={label}>{original}</Section>) : <>
@@ -130,9 +149,7 @@ export default function ExplanationResultContent({
               tools={reader && <SourceTools text={result.sourceText} spokenInFooter={speechText} />}>
               {original}
             </Section>
-            <Terms title="关键表达" icon="link"
-              items={result.keyPoints.map(item => [item.expression, item.meaning])} />
-            {note && <Section icon="quote" title={sentence ? "理解" : "概括"}><p>{note}</p></Section>}
+            {notes}
           </>}
         </>}
       </div>

@@ -19,6 +19,7 @@ pub async fn open_settings(app: AppHandle) -> Result<(), String> {
             WebviewUrl::App("index.html?view=settings".into()),
         )
         .title("ReadRay · 设置")
+        .devtools(false)
         .decorations(false)
         .shadow(true)
         .maximizable(false)

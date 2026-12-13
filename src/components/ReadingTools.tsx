@@ -29,14 +29,14 @@ export function Copy({ text, label }: {text: string; label: string}) {
     setStatus(outcome);
     reset.current = setTimeout(() => setStatus(""), 1600);
   }
-  return <button type="button" className="tool copy" aria-label={status || label} title={status || label}
+  return <button type="button" className="tool copy" aria-label={status || label} data-hint={status || label}
     disabled={status === "正在复制"} onClick={copy}>
     <Icon name={status === "已复制" ? "check" : status === "复制失败" ? "alert" : "copy"} />
     {status === "复制失败" && <span role="alert">失败</span>}
   </button>;
 }
 
-export function Speak({ text }: { text: string }) {
+export function Speak({ text, preview = false }: { text: string; preview?: boolean }) {
   const [status, setStatus] = useState<SpeechStatus>("idle");
   const [error, setError] = useState("");
   const stop = useRef<(() => void) | undefined>(undefined);
@@ -53,9 +53,11 @@ export function Speak({ text }: { text: string }) {
       setError(message ?? "");
     });
   }
-  const title = status === "loading" ? "正在合成，点击取消" : status === "playing" ? "停止朗读" :
-    error || "海星女声 · 点击朗读，未缓存时发送给 DeepSeek TTS 并计费";
-  return <button type="button" className="tool speech" aria-label={title} title={title}
+  const hint = status === "loading" ? (preview ? "取消加载" : "取消合成") :
+    status === "playing" ? "停止朗读" : error || (preview ? "试听示例" : "点击朗读");
+  const description = busy || error ? undefined : preview ? "海星女声，离线播放" :
+    "海星女声，未缓存时将朗读文字发送给 DeepSeek TTS，按字符计费";
+  return <button type="button" className="tool speech" aria-label={hint} aria-description={description} data-hint={hint}
     aria-pressed={busy} data-status={status} onClick={toggle}>
     <Icon name={status === "loading" ? "retry" : status === "playing" ? "stop" : error ? "alert" : "sound"} />
     {error && <span role="alert">重试</span>}

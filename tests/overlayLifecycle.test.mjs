@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createElement } from "react";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import { mockIPC, mockWindows, clearMocks } from "@tauri-apps/api/mocks";
@@ -242,7 +243,7 @@ test("目标语言仅提供自动和中英日韩，切换本地设置时同步�
     saved = invalid;
     assert.equal(readTargetLanguage(), "auto");
   }
-  for (const [code, preview] of [["auto","成功到达"], ["zh-Hans","成功到达"], ["en","make it"], ["ja","たどり着く"], ["ko","무사히 도착하다"]]) {
+  for (const [code, preview] of [["auto","意外之喜"], ["zh-Hans","意外之喜"], ["en","a happy discovery"], ["ja","幸運な発見"], ["ko","뜻밖의 행운"]]) {
     saved = code;
     assert.equal(readTargetLanguage(), code);
     const html = renderToStaticMarkup(createElement(Settings));
@@ -250,6 +251,51 @@ test("目标语言仅提供自动和中英日韩，切换本地设置时同步�
     assert.equal(html.match(/<option /g)?.length,5);
     assert.ok(html.includes('value="' + code + '" selected=""'));
     assert.ok(html.includes(preview));
+    assert.match(html, /单词.*长难句.*serendipity.*离线播放/s);
+    assert.doesNotMatch(html, /未缓存时发送/);
+  }
+});
+
+test("三种示例语言都有完整的单词和长句，切换译文不改变内置录音", async () => {
+  const { previewExample } = await vite.ssrLoadModule("/src/components/previewExamples.ts");
+  for (const language of ["en", "ja", "ko"]) {
+    for (const kind of ["word", "sentence"]) {
+      const file = kind + (language === "en" ? "" : "-" + language);
+      const clipText = readFileSync(new URL("../src/assets/preview/" + file + ".txt", import.meta.url), "utf8").trim();
+      const outputs = new Set();
+      for (const target of ["zh-Hans", "en", "ja", "ko"]) {
+        const { result, speech } = previewExample(language, kind, target);
+        assert.equal(speech, clipText);
+        assert.equal(result.targetLanguage, target);
+        if (kind === "word") {
+          assert.ok(result.phonetic && result.partOfSpeech && result.phrases.length &&
+            result.nearMeanings.length && result.examples[0].en.includes(result.headword));
+          outputs.add(result.basicMeanings[0]);
+        } else {
+          assert.ok(result.keyPoints.length && result.explanation);
+          assert.notEqual(result.sourceText, result.translation);
+          assert.equal(language === target ? result.translation : result.sourceText, speech);
+          outputs.add(result.translation);
+        }
+        const props = { result, previewSpeech: speech, toggle: () => {} };
+        const html = renderToStaticMarkup(createElement(Content, props));
+        if (kind === "sentence") {
+          const compact = renderToStaticMarkup(createElement(Content, { ...props, expanded: false }));
+          for (const view of [compact, html]) {
+            assert.ok(view.includes(result.sourceText) && view.includes(result.translation));
+            assert.ok(view.indexOf(result.sourceText) < view.indexOf(result.translation));
+            assert.match(view, /复制原文.*复制译文/s);
+          }
+          assert.match(compact, /aria-expanded="false".*详细解析/s);
+          assert.doesNotMatch(compact, /class="supplement"/);
+          assert.ok(html.includes(result.keyPoints[0].expression) && html.includes(result.explanation));
+        }
+        assert.equal(html.match(/class="tool speech"/g)?.length, 1);
+        assert.match(html, /离线播放/);
+        assert.doesNotMatch(html, /未缓存时发送/);
+      }
+      assert.equal(outputs.size, 4);
+    }
   }
 });
 
@@ -313,7 +359,7 @@ test("设置含实时卡片、减少动态效果、截图绑定和上传告知",
   const html = renderToStaticMarkup(createElement(Settings));
   assert.match(html,/截图快捷键/);
   assert.match(html,/DeepSeek.*预览确认后发送/);
-  assert.match(html,/实时预览.*make it.*详细释义.*减少动态效果/);
+  assert.match(html,/实时预览.*serendipity.*详细释义.*减少动态效果/);
   assert.equal(preferredAnchoredWidth({kind:"word"}),344);
 });
 

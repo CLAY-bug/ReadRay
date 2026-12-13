@@ -4,10 +4,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import ExplanationResultContent from "./components/ExplanationResultContent";
 import Capture from "./components/Capture";
 import Icon from "./components/Icon";
+import Tooltip from "./components/Tooltip";
 import { Copy } from "./components/ReadingTools";
 import { mapExplanationCard, preferredAnchoredWidth, readingCandidate, type ExplanationResult } from "./explanationViewModel";
 import type { ExplanationCard } from "./types/explanation";
-import { installDesktopContextMenuGuard } from "./desktopContextMenu";
 import { useMotion, useTheme } from "./theme";
 import { languages, readTargetLanguage, useTargetLanguage, type ResolvedLanguage } from "./language";
 import { reduceMotion, useOverlay } from "./useOverlay";
@@ -34,7 +34,7 @@ function Waiting({ job, cancel }: {job: Job; cancel: () => void}) {
     <span role="status">{waitLabel(job)}</span>
     {seconds >= 3 && <small aria-hidden="true">· {seconds}s</small>}
     {term && <em>{term}</em>}
-    <button aria-label="取消请求" title="取消请求 · Esc" className="tool" onClick={cancel}><Icon name="close" size={14}/></button>
+    <button aria-label="取消请求" data-hint="取消 · Esc" aria-keyshortcuts="Escape" className="tool" onClick={cancel}><Icon name="close" size={14}/></button>
   </div>;
 }
 
@@ -180,7 +180,6 @@ export default function Translation() {
     }
   }, [requests,run]);
 
-  useEffect(() => installDesktopContextMenuGuard(), []);
   useEffect(() => {
     if (pinned) return;
     let active = true;
@@ -330,13 +329,14 @@ export default function Translation() {
     if (activity) lookupSource.current = answer;
     setView(activity ? {...activity, origin:answer} : answer);
   };
-  const retry = (job: Job) => <button className="primary" title={job.kind === "image" ? "将此图片重新发送给 DeepSeek" : undefined}
+  const retry = (job: Job) => <button className="primary" data-hint={job.kind === "image" ? "将此图片重新发送给 DeepSeek" : undefined}
+    aria-description={job.kind === "image" ? "将此图片重新发送给 DeepSeek" : undefined}
     onClick={() => void run(job,activity?.origin)}><Icon name="retry" />{retryLabel(job)}</button>;
   const title = (label: string) => <header className="compose-title">
     <i className="fold"/>{label}
-    <button className="tool" onClick={close} aria-label="关闭"><Icon name="close"/></button>
+    <button className="tool" onClick={close} aria-label="关闭" data-hint="关闭"><Icon name="close"/></button>
   </header>;
-  return (
+  return <>
     <article key={id} className="card" data-stage={display?.stage} data-drag={drag} ref={card} aria-live="polite"
       onMouseDown={event => {
         if (event.button === 0 && (event.target as Element).closest(".drag-handle")) {
@@ -351,14 +351,14 @@ export default function Translation() {
         const file = e.dataTransfer.files[0];
         if (canPaste && file) void stagePaste(() => fromFile(file));
       }}>
-      <div className="drag-handle" title="拖动卡片" />
+      <div className="drag-handle" data-hint="拖动卡片" />
       {notice && <p className="error" role="alert">{notice}</p>}
       {view.stage === "tools" && <div className="launcher">
         <i className="fold"/>
         <button className="tool" onClick={shoot}><Icon name="scan"/>截图</button>
         <button className="tool" onClick={edit}><Icon name="edit"/>输入</button>
         <button className="tool" onClick={() => void stagePaste(readPaste)}><Icon name="paste"/>粘贴</button>
-        {fixed && <button className="tool" title="重新截取固定区域" aria-label="重新截取固定区域" onClick={() => void grab()}><Icon name="retry"/></button>}
+        {fixed && <button className="tool" data-hint="重新截取固定区域" aria-label="重新截取固定区域" onClick={() => void grab()}><Icon name="retry"/></button>}
       </div>}
       {view.stage === "input" && <>
         {title(language === "auto" ? "多语种翻译" : "译为" + languages[language])}
@@ -406,7 +406,7 @@ export default function Translation() {
       </>}
       {result && (
         <ExplanationResultContent result={result.result} highlightText={result.result.sourceText}
-          pin={<button className="pin" onClick={pin} aria-label={pinLabel} title={pinLabel}
+          pin={<button className="pin" onClick={pin} aria-label={pinLabel} data-hint={pinLabel}
             disabled={pinPending} aria-busy={pinPending} aria-pressed={pinned || pinPending}>
             <Icon name="pin" size={18} />
           </button>}
@@ -448,5 +448,6 @@ export default function Translation() {
         </div>
       </>}
     </article>
-  );
+    <Tooltip key={id + ":" + view.stage} />
+  </>;
 }
