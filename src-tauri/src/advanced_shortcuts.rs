@@ -1,23 +1,19 @@
-use crate::desktop_lifecycle::{ShortcutAction, ShortcutPhase};
+use crate::desktop_lifecycle::ShortcutPhase;
 use crate::settings::ShortcutBinding;
-use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ShortcutRecordingAction {
-    QuickQuery,
-    SelectionExplanation,
-}
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ShortcutRecordingResult {
-    action: ShortcutRecordingAction,
     binding: Option<ShortcutBinding>,
     cancelled: bool,
     error: Option<String>,
 }
+
+#[cfg(target_os = "windows")]
+#[path = "chrome_alt.rs"]
+mod chrome_alt;
 
 #[cfg(target_os = "windows")]
 mod platform {
@@ -41,11 +37,11 @@ mod platform {
         WindowsAndMessaging::{
             CallNextHookEx, GetMessageW, SetWindowsHookExW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
             SC_KEYMENU, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-            WM_SYSKEYUP,
+            WM_SYSKEYUP, WM_TIMER,
         },
     };
 
-    const DOUBLE_TAP_INTERVAL: Duration = Duration::from_millis(350);
+    const DOUBLE_TAP_INTERVAL: Duration = Duration::from_millis(380);
     const SYSTEM_MENU_SUPPRESSION_INTERVAL: Duration = Duration::from_millis(500);
     const SHORTCUT_RECORDING_SUBCLASS_ID: usize = 0x5244_5259;
     const VK_SHIFT: u32 = 0x10;
@@ -62,20 +58,20 @@ mod platform {
     const VK_RWIN: u32 = 0x5C;
 
     enum EngineEvent {
-        Trigger(ShortcutAction, ShortcutPhase),
+        Trigger(ShortcutPhase),
         Recorded(ShortcutRecordingResult),
     }
 
     #[derive(Default)]
     struct DoubleTapTracker {
         last_release: Option<Instant>,
+        down: bool,
         second_down: bool,
     }
 
     impl DoubleTapTracker {
         fn reset(&mut self) {
-            self.last_release = None;
-            self.second_down = false;
+            *self = Self::default();
         }
 
         fn update(
@@ -92,17 +88,22 @@ mod platform {
                 return None;
             }
             if key_down {
-                if repeat {
+                if repeat || self.down {
                     return None;
                 }
+                self.down = true;
                 self.second_down = self
                     .last_release
                     .is_some_and(|released| now.duration_since(released) <= DOUBLE_TAP_INTERVAL);
                 self.second_down.then_some(ShortcutPhase::Pressed)
+            } else if !self.down {
+                // A release after Alt+Tab or a missed key-down is not a first tap.
+                None
             } else if self.second_down {
                 self.reset();
                 Some(ShortcutPhase::Released)
             } else {
+                self.down = false;
                 self.last_release = Some(now);
                 None
             }
@@ -110,14 +111,14 @@ mod platform {
     }
 
     struct RecordingState {
-        action: ShortcutRecordingAction,
         tracker: DoubleTapTracker,
     }
 
     #[derive(Default)]
     struct HookState {
-        runtime_action: Option<ShortcutAction>,
+        runtime_enabled: bool,
         runtime_tracker: DoubleTapTracker,
+        chrome: chrome_alt::MenuGuard,
         recording: Option<RecordingState>,
         pressed: HashSet<u32>,
     }
@@ -189,11 +190,13 @@ mod platform {
             std::thread::spawn(move || {
                 while let Ok(event) = receiver.recv() {
                     match event {
-                        EngineEvent::Trigger(action, phase) => {
-                            crate::handle_shortcut_action(&app, action, phase)
+                        EngineEvent::Trigger(phase) => {
+                            crate::selection::handle_shortcut(&app, phase)
                         }
                         EngineEvent::Recorded(result) => {
-                            if let Err(error) = app.emit("readray://shortcut-recorded", result) {
+                            if let Err(error) =
+                                app.emit_to("settings", "readray://shortcut-recorded", result)
+                            {
                                 eprintln!("READRAY_SHORTCUT_RECORDING_EMIT_ERROR={error}");
                             }
                         }
@@ -236,6 +239,11 @@ mod platform {
                         if result <= 0 {
                             break;
                         }
+                        if message.message == WM_TIMER && message.hwnd.is_invalid() {
+                            if let Ok(mut state) = engine.state.lock() {
+                                state.chrome.on_timer(message.wParam.0);
+                            }
+                        }
                     }
                 }
                 Err(error) => {
@@ -257,7 +265,7 @@ mod platform {
                 let input = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
                 if !input.flags.contains(LLKHF_INJECTED) {
                     if let Some(engine) = ENGINE.get() {
-                        if process_input(engine, input.vkCode, key_down, false) {
+                        if process_input(engine, input.vkCode, key_down, Some(input)) {
                             return LRESULT(1);
                         }
                     }
@@ -340,7 +348,7 @@ mod platform {
                     let virtual_key = normalize_webview_virtual_key(virtual_key, key_event_lparam);
                     let handled = ENGINE
                         .get()
-                        .is_some_and(|engine| process_input(engine, virtual_key, key_down, true));
+                        .is_some_and(|engine| process_input(engine, virtual_key, key_down, None));
                     if handled {
                         if matches!(
                             kind,
@@ -369,8 +377,9 @@ mod platform {
         engine: &Engine,
         virtual_key: u32,
         key_down: bool,
-        recording_only: bool,
+        physical: Option<&KBDLLHOOKSTRUCT>,
     ) -> bool {
+        let recording_only = physical.is_none();
         let now = Instant::now();
         let Ok(mut state) = engine.state.lock() else {
             return false;
@@ -396,7 +405,6 @@ mod platform {
                 let _ = engine
                     .sender
                     .send(EngineEvent::Recorded(ShortcutRecordingResult {
-                        action: recording.action,
                         binding: None,
                         cancelled: true,
                         error: None,
@@ -408,7 +416,6 @@ mod platform {
                 let _ = engine
                     .sender
                     .send(EngineEvent::Recorded(ShortcutRecordingResult {
-                        action: recording.action,
                         binding: Some(ShortcutBinding::double_left_alt()),
                         cancelled: false,
                         error: None,
@@ -421,7 +428,6 @@ mod platform {
                             engine
                                 .sender
                                 .send(EngineEvent::Recorded(ShortcutRecordingResult {
-                                    action: recording.action,
                                     binding: Some(ShortcutBinding::chord(accelerator)),
                                     cancelled: false,
                                     error: None,
@@ -432,7 +438,6 @@ mod platform {
                             engine
                                 .sender
                                 .send(EngineEvent::Recorded(ShortcutRecordingResult {
-                                    action: recording.action,
                                     binding: None,
                                     cancelled: false,
                                     error: Some(
@@ -449,19 +454,57 @@ mod platform {
             return true;
         }
 
-        if recording_only {
+        let Some(input) = physical.filter(|_| state.runtime_enabled) else {
             return false;
+        };
+        let (phase, handled) = state.runtime_key(
+            input,
+            key_down,
+            repeat,
+            now,
+            chrome_alt::foreground,
+            |source, second| chrome_alt::mask_release(source, second, input, DOUBLE_TAP_INTERVAL),
+        );
+        if let Some(phase) = phase {
+            let _ = engine.sender.send(EngineEvent::Trigger(phase));
         }
+        handled
+    }
 
-        if let Some(action) = state.runtime_action {
-            if let Some(phase) = state
-                .runtime_tracker
-                .update(virtual_key, key_down, repeat, now)
-            {
-                let _ = engine.sender.send(EngineEvent::Trigger(action, phase));
+    impl HookState {
+        fn runtime_key(
+            &mut self,
+            input: &KBDLLHOOKSTRUCT,
+            key_down: bool,
+            repeat: bool,
+            now: Instant,
+            foreground: impl FnOnce() -> usize,
+            mask: impl FnOnce(usize, bool) -> Option<usize>,
+        ) -> (Option<ShortcutPhase>, bool) {
+            let virtual_key = input.vkCode;
+            let left_alt = virtual_key == VK_LMENU;
+            if key_down && !repeat {
+                // Other keys cancel a pending single tap, including Alt+Tab.
+                let source = if left_alt { foreground() } else { 0 };
+                if self.chrome.begin(source) {
+                    self.runtime_tracker.reset();
+                }
             }
+            if left_alt && key_down && self.pressed.len() > 1 {
+                self.runtime_tracker.reset();
+                return (None, false);
+            }
+            let bare_release =
+                left_alt && !key_down && self.runtime_tracker.down && self.pressed.is_empty();
+            let phase = self
+                .runtime_tracker
+                .update(virtual_key, key_down, repeat, now);
+            let handled = bare_release
+                && self
+                    .chrome
+                    .release(phase == Some(ShortcutPhase::Released), input.time, mask);
+            (phase, handled)
         }
-        false
     }
 
     fn is_modifier(virtual_key: u32) -> bool {
@@ -574,27 +617,26 @@ mod platform {
         }
     }
 
-    pub(super) fn configure(app: &AppHandle, action: Option<ShortcutAction>) -> Result<(), String> {
-        if action.is_some() {
+    pub(super) fn configure(app: &AppHandle, enabled: bool) -> Result<(), String> {
+        if enabled {
             ensure_started(app)?;
         }
         let engine = engine(app);
         let mut state = engine.state.lock().map_err(|error| error.to_string())?;
-        state.runtime_action = action;
+        state.runtime_enabled = enabled;
         state.runtime_tracker.reset();
+        state.chrome = Default::default();
         Ok(())
     }
 
-    pub(super) fn begin_recording(
-        app: &AppHandle,
-        action: ShortcutRecordingAction,
-    ) -> Result<(), String> {
+    pub(super) fn begin_recording(app: &AppHandle) -> Result<(), String> {
         ensure_started(app)?;
         clear_system_menu_suppression();
         let engine = engine(app);
         let mut state = engine.state.lock().map_err(|error| error.to_string())?;
+        state.chrome = Default::default();
+        state.runtime_tracker.reset();
         state.recording = Some(RecordingState {
-            action,
             tracker: DoubleTapTracker::default(),
         });
         state.pressed.clear();
@@ -607,7 +649,7 @@ mod platform {
         key_down: bool,
     ) -> Result<(), String> {
         let engine = engine(app);
-        process_input(engine, web_key_code(code), key_down, true);
+        process_input(engine, web_key_code(code), key_down, None);
         Ok(())
     }
 
@@ -616,11 +658,10 @@ mod platform {
             return Ok(());
         };
         let mut state = engine.state.lock().map_err(|error| error.to_string())?;
-        if let Some(recording) = state.recording.take() {
+        if state.recording.take().is_some() {
             let _ = engine
                 .sender
                 .send(EngineEvent::Recorded(ShortcutRecordingResult {
-                    action: recording.action,
                     binding: None,
                     cancelled: true,
                     error: None,
@@ -660,7 +701,6 @@ mod platform {
             let engine = Engine {
                 state: Mutex::new(HookState {
                     recording: Some(RecordingState {
-                        action: ShortcutRecordingAction::QuickQuery,
                         tracker: DoubleTapTracker::default(),
                     }),
                     ..HookState::default()
@@ -674,24 +714,23 @@ mod platform {
                 &engine,
                 web_key_code("ControlLeft"),
                 true,
-                true,
+                None,
             ));
             assert!(process_input(
                 &engine,
                 web_key_code("ShiftLeft"),
                 true,
-                true,
+                None,
             ));
-            assert!(process_input(&engine, web_key_code("KeyK"), true, true,));
+            assert!(process_input(&engine, web_key_code("KeyK"), true, None,));
 
             match receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
                 EngineEvent::Recorded(result) => {
-                    assert_eq!(result.action, ShortcutRecordingAction::QuickQuery);
                     assert_eq!(result.binding, Some(ShortcutBinding::chord("Ctrl+Shift+K")));
                     assert!(!result.cancelled);
                     assert_eq!(result.error, None);
                 }
-                EngineEvent::Trigger(_, _) => panic!("录制事件不应触发运行期快捷键"),
+                EngineEvent::Trigger(_) => panic!("录制事件不应触发运行期快捷键"),
             }
 
             let state = engine.state.lock().unwrap();
@@ -705,7 +744,6 @@ mod platform {
             let engine = Engine {
                 state: Mutex::new(HookState {
                     recording: Some(RecordingState {
-                        action: ShortcutRecordingAction::SelectionExplanation,
                         tracker: DoubleTapTracker::default(),
                     }),
                     ..HookState::default()
@@ -715,13 +753,12 @@ mod platform {
                 start_lock: Mutex::new(()),
             };
 
-            assert!(process_input(&engine, VK_LMENU, true, true));
-            assert!(process_input(&engine, VK_LWIN, true, true));
-            assert!(process_input(&engine, 0x20, true, true));
+            assert!(process_input(&engine, VK_LMENU, true, None));
+            assert!(process_input(&engine, VK_LWIN, true, None));
+            assert!(process_input(&engine, 0x20, true, None));
 
             match receiver.recv_timeout(Duration::from_millis(50)).unwrap() {
                 EngineEvent::Recorded(result) => {
-                    assert_eq!(result.action, ShortcutRecordingAction::SelectionExplanation);
                     assert_eq!(
                         result.binding,
                         Some(ShortcutBinding::chord("Alt+Super+Space"))
@@ -729,7 +766,7 @@ mod platform {
                     assert!(!result.cancelled);
                     assert_eq!(result.error, None);
                 }
-                EngineEvent::Trigger(_, _) => panic!("录制事件不应触发运行期快捷键"),
+                EngineEvent::Trigger(_) => panic!("录制事件不应触发运行期快捷键"),
             }
         }
 
@@ -771,7 +808,6 @@ mod platform {
             let engine = Engine {
                 state: Mutex::new(HookState {
                     recording: Some(RecordingState {
-                        action: ShortcutRecordingAction::QuickQuery,
                         tracker: DoubleTapTracker::default(),
                     }),
                     ..HookState::default()
@@ -782,7 +818,7 @@ mod platform {
             };
 
             let control = normalize_webview_virtual_key(VK_CONTROL, 0);
-            assert!(process_input(&engine, control, true, true));
+            assert!(process_input(&engine, control, true, None));
             assert!(receiver.try_recv().is_err());
 
             let state = engine.state.lock().unwrap();
@@ -805,6 +841,60 @@ mod platform {
         }
 
         #[test]
+        fn chrome_double_alt_masks_both_releases_and_keeps_exactly_one_lookup() {
+            let mut state = HookState::default();
+            let now = Instant::now();
+            let mut key = |vk, down, ms, chrome| {
+                let repeat = if down {
+                    !state.pressed.insert(vk)
+                } else {
+                    state.pressed.remove(&vk);
+                    false
+                };
+                let input = KBDLLHOOKSTRUCT {
+                    vkCode: vk,
+                    time: ms,
+                    ..Default::default()
+                };
+                state.runtime_key(
+                    &input,
+                    down,
+                    repeat,
+                    now + Duration::from_millis(ms.into()),
+                    || 42,
+                    |_, _| if chrome { Some(3) } else { None },
+                )
+            };
+            for (time, chrome) in [(0, true), (800, false)] {
+                assert_eq!(key(VK_LMENU, true, time, chrome), (None, false));
+                assert_eq!(key(VK_LMENU, false, time + 40, chrome), (None, chrome));
+                assert_eq!(
+                    key(VK_LMENU, true, time + 120, chrome),
+                    (Some(ShortcutPhase::Pressed), false)
+                );
+                assert_eq!(key(VK_LMENU, true, time + 140, chrome), (None, false));
+                assert_eq!(
+                    key(VK_LMENU, false, time + 160, chrome),
+                    (Some(ShortcutPhase::Released), chrome)
+                );
+            }
+            for (vk, down) in [
+                (VK_RMENU, true),
+                (VK_RMENU, false),
+                (VK_LMENU, true),
+                (9, true),
+                (9, false),
+                (VK_LMENU, false),
+                (VK_LCONTROL, true),
+                (VK_LMENU, true),
+                (VK_LMENU, false),
+                (VK_LCONTROL, false),
+            ] {
+                assert_eq!(key(vk, down, 1600, true), (None, false));
+            }
+        }
+
+        #[test]
         fn double_tap_requires_two_complete_left_alt_taps() {
             let start = Instant::now();
             let mut tracker = DoubleTapTracker::default();
@@ -821,25 +911,54 @@ mod platform {
         }
 
         #[test]
+        fn alt_chord_release_and_auto_repeat_cannot_arm_an_accidental_translation() {
+            let t = Instant::now();
+            let mut tracker = DoubleTapTracker::default();
+            for (key, down) in [
+                (VK_LMENU, true),
+                (0x09, true),
+                (0x09, false),
+                (VK_LMENU, false),
+                (VK_LMENU, true),
+            ] {
+                assert_eq!(tracker.update(key, down, false, t), None);
+            }
+            assert_eq!(tracker.update(VK_LMENU, true, true, t), None);
+            assert_eq!(tracker.update(VK_LMENU, false, false, t), None);
+            let second = t + DOUBLE_TAP_INTERVAL;
+            assert_eq!(
+                tracker.update(VK_LMENU, true, false, second),
+                Some(ShortcutPhase::Pressed)
+            );
+            assert_eq!(tracker.update(VK_LMENU, true, true, second), None);
+            assert_eq!(
+                tracker.update(VK_LMENU, false, false, second),
+                Some(ShortcutPhase::Released)
+            );
+            assert_eq!(tracker.update(VK_LMENU, false, false, second), None);
+            assert_eq!(tracker.update(VK_LMENU, true, false, second), None);
+        }
+
+        #[test]
         fn double_tap_is_cancelled_by_timeout_or_any_intervening_key() {
             let start = Instant::now();
             let mut tracker = DoubleTapTracker::default();
             assert_eq!(tracker.update(VK_LMENU, true, false, start), None);
             assert_eq!(tracker.update(VK_LMENU, false, false, start), None);
             assert_eq!(
-                tracker.update(VK_LMENU, true, false, start + Duration::from_millis(351)),
+                tracker.update(VK_LMENU, true, false, start + Duration::from_millis(381)),
                 None
             );
             assert_eq!(
-                tracker.update(VK_LMENU, false, false, start + Duration::from_millis(360)),
+                tracker.update(VK_LMENU, false, false, start + Duration::from_millis(390)),
                 None
             );
             assert_eq!(
-                tracker.update(VK_LCONTROL, true, false, start + Duration::from_millis(370)),
+                tracker.update(VK_LCONTROL, true, false, start + Duration::from_millis(400)),
                 None
             );
             assert_eq!(
-                tracker.update(VK_LMENU, true, false, start + Duration::from_millis(380)),
+                tracker.update(VK_LMENU, true, false, start + Duration::from_millis(410)),
                 None
             );
         }
@@ -850,21 +969,15 @@ mod platform {
 mod platform {
     use super::*;
 
-    pub(super) fn configure(
-        _app: &AppHandle,
-        action: Option<ShortcutAction>,
-    ) -> Result<(), String> {
-        if action.is_some() {
+    pub(super) fn configure(_app: &AppHandle, enabled: bool) -> Result<(), String> {
+        if enabled {
             Err("双击修饰键快捷键目前只支持 Windows。".to_string())
         } else {
             Ok(())
         }
     }
 
-    pub(super) fn begin_recording(
-        _app: &AppHandle,
-        _action: ShortcutRecordingAction,
-    ) -> Result<(), String> {
+    pub(super) fn begin_recording(_app: &AppHandle) -> Result<(), String> {
         Err("原生快捷键录制目前只支持 Windows。".to_string())
     }
 
@@ -895,28 +1008,27 @@ pub(crate) fn install_webview_accelerator_recording(
     platform::install_webview_accelerator_recording(app, webview_label)
 }
 
-pub(crate) fn configure_double_left_alt(
-    app: &AppHandle,
-    action: Option<ShortcutAction>,
-) -> Result<(), String> {
-    platform::configure(app, action)
+pub(crate) fn configure_double_left_alt(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    platform::configure(app, enabled)
 }
 
 #[tauri::command]
-pub fn begin_shortcut_recording(
-    app: AppHandle,
-    action: ShortcutRecordingAction,
-) -> Result<(), String> {
-    platform::begin_recording(&app, action)
+pub fn begin_shortcut_recording(window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::settings::ensure_settings(&window)?;
+    if !window.is_focused().map_err(crate::tauri_err)? {
+        return Err("请在设置窗口中录制快捷键。".into());
+    }
+    platform::begin_recording(window.app_handle())
 }
 
 #[tauri::command]
 pub fn submit_shortcut_recording_key_event(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     code: String,
     key_down: bool,
 ) -> Result<(), String> {
-    platform::submit_recording_key_event(&app, &code, key_down)
+    crate::settings::ensure_settings(&window)?;
+    platform::submit_recording_key_event(window.app_handle(), &code, key_down)
 }
 
 #[tauri::command]

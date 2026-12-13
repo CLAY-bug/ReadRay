@@ -1,426 +1,568 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import test from "node:test";
+import { after, test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import { mockIPC, mockWindows, clearMocks } from "@tauri-apps/api/mocks";
+import react from "@vitejs/plugin-react";
 
-function section(source, start, end) {
-  const startIndex = source.indexOf(start);
-  const endIndex = source.indexOf(end, startIndex + start.length);
-  assert.notEqual(startIndex, -1, `缺少起始标记：${start}`);
-  assert.notEqual(endIndex, -1, `缺少结束标记：${end}`);
-  return source.slice(startIndex, endIndex);
+// 仅在 Node 中渲染组件，不启动 WebView 或监听 HTTP 端口。
+const vite = await createServer({
+  configFile: false,
+  plugins: [react()],
+  server: { middlewareMode: true, hmr: false, watch: null },
+  optimizeDeps: { noDiscovery: true },
+});
+after(() => vite.close());
+const { default: Content } = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+const { mapExplanationCard, preferredAnchoredWidth } = await vite.ssrLoadModule("/src/explanationViewModel.ts");
+const { Shortcut, default: Settings } = await vite.ssrLoadModule("/src/components/SettingsPage.tsx");
+
+function render(card) {
+  const result = mapExplanationCard(card);
+  assert.ok(preferredAnchoredWidth(result) + 20 <= 720);
+  return renderToStaticMarkup(createElement(Content, { result, highlightText: result.sourceText }));
 }
 
-test("隐藏与重新呼出只改变可见性，不清理页面或 Quick AI 会话", async () => {
-  const app = await readFile("src/App.tsx", "utf8");
-  const hide = section(
-    app,
-    "async function handleCommandOpenChange",
-    "function handleCommandValueChange",
-  );
-  assert.doesNotMatch(hide, /quickAiRequestId|setQuickAi|clearCommandState/);
-  assert.match(hide, /setCommandOpen\(nextOpen\)/);
-  assert.match(hide, /hide_overlay_window/);
-
-  const reopen = section(
-    app,
-    "const showCommandOverlay",
-    "const closeAnchoredOverlay",
-  );
-  assert.match(reopen, /setPreviewMode\("command"\)/);
-  assert.match(reopen, /setCommandOpen\(true\)/);
-  assert.doesNotMatch(reopen, /setCenteredMode|clearQuickAiState|clearCommandState/);
+test("单词浮窗按阅读顺序展示语境、搭配、辨析和例句", () => {
+  const html = render({
+    queryType: "word", sourceText: "browser", headword: "browser", learningTargetText: "browser",
+    phonetic: "/ˈbraʊzər/", partOfSpeech: "noun", contextMeaning: "浏览器",
+    basicMeanings: ["浏览器", "浏览者"], sourceSentence: "试试这个 browser。",
+    sourceSentenceZh: "不应重复显示",
+    phrases: [{ phrase: "web browser", meaning: "网页浏览器" }],
+    nearMeanings: [{ term: "reader", meaning: "阅读器" }],
+    examples: [{ en: "Open your browser.", zh: "打开浏览器。" }],
+  });
+  assert.match(html, /browser.*braʊzər.*noun.*浏览器.*试试这个 <strong>browser<\/strong>.*浏览者.*常见搭配.*近义辨析.*例句.*打开浏览器/);
+  assert.doesNotMatch(html, /不应重复显示/);
+  assert.doesNotMatch(html, /浏览器；浏览者/);
 });
 
-test("Quick AI 只在首次发送时建库，明确新对话不产生空白记录", async () => {
-  const app = await readFile("src/App.tsx", "utf8");
-  const send = section(app, "async function sendQuickAiMessage", "async function enterQuickAi");
-  const enter = section(app, "async function enterQuickAi", "function returnToCommandInput");
-  const startNew = section(
-    app,
-    "const startNewQuickAiConversation",
-    "const showCommandOverlay",
-  );
-
-  assert.match(send, /create_quick_ai_conversation/);
-  assert.match(send, /origin: "overlay"/);
-  assert.match(send, /quickAiConversationRef\.current\?\.id/);
-  assert.doesNotMatch(enter, /create_quick_ai_conversation/);
-  assert.match(enter, /sendQuickAiMessage\(initialMessage\)/);
-  assert.doesNotMatch(startNew, /invoke|create_quick_ai_conversation/);
+test("短语与长文本优先显示译文，原文按纯文本渲染", () => {
+  assert.match(render({
+    queryType: "phrase", sourceText: "in progress", learningTargetText: "in progress",
+    basicMeaning: "进行中", examples: [],
+  }), /in progress.*进行中/);
+  for (const queryType of ["sentence", "paragraph"]) {
+    const html = render({ queryType, sourceText: "<script>", translation: "示例文本", keyPoints: [] });
+    assert.match(html, /译文.*示例文本.*原文.*&lt;script&gt;/);
+    assert.doesNotMatch(html, /关键表达|<script>|例句/);
+  }
 });
 
-test("对话页 Esc 返回搜索，滚动位置与原生窗口阶段均可恢复", async () => {
-  const [app, panel, rust] = await Promise.all([
-    readFile("src/App.tsx", "utf8"),
-    readFile("src/components/QuickAiPanel.tsx", "utf8"),
-    readFile("src-tauri/src/lib.rs", "utf8"),
+test("中译英短语与标题相同时只展示一次，仍保留结构与例句", () => {
+  const html = render({
+    queryType: "phrase", sourceText: "正在进行中", learningTargetText: "in progress",
+    basicMeaning: "in progress", composition: "介词短语", examples: [{ en: "Work continues.", zh: "工作仍在继续。" }],
+  });
+  assert.equal(html.match(/in progress/g)?.length, 1);
+  assert.match(html, /结构.*介词短语.*例句.*工作仍在继续/);
+});
+
+test("设置保留五个可用键盘选择的主题，旧 Arc 偏好回退到 ReadRay", async t => {
+  const { readTheme } = await vite.ssrLoadModule("/src/theme.ts");
+  const previous = globalThis.window;
+  t.after(() => {
+    if (previous) globalThis.window = previous;
+    else delete globalThis.window;
+  });
+  let saved = "raycast";
+  globalThis.window = { localStorage: { getItem: key => key === "readray.focus.theme" ? saved : null } };
+  assert.equal(readTheme(), "raycast");
+  saved = "arc";
+  assert.equal(readTheme(), "readray");
+  const html = renderToStaticMarkup(createElement(Settings));
+  assert.match(html, /<legend>外观主题<\/legend>/);
+  const radios = html.match(/<input [^>]*type="radio"[^>]*>/g) ?? [];
+  assert.deepEqual(radios.map(item => item.match(/value="([^"]+)"/)?.[1]),
+    ["readray", "linear", "notion", "apple", "raycast"]);
+  assert.ok(radios.every(item => item.includes('name="theme"')));
+  assert.deepEqual(radios.filter(item => item.includes("checked")), [radios[0]]);
+});
+
+test("设置保留翻译服务和划词按键，支持双击左 Alt 与 Windows 组合键", () => {
+  const html = renderToStaticMarkup(createElement(Settings));
+  assert.match(html, /划词快捷键.*DeepSeek API Key.*type="password".*验证并保存/);
+  assert.match(html, /aria-label="最小化".*aria-label="关闭设置"/);
+  assert.doesNotMatch(html, /今天|复习|写作|记忆|新对话/);
+  const shortcut = binding => renderToStaticMarkup(createElement(Shortcut, { binding }));
+  assert.match(shortcut({ kind: "modifierDoubleTap" }), /双击.*左 Alt/);
+  assert.equal(shortcut({ kind: "chord", accelerator: "Ctrl+Super+T" }), "<kbd>Ctrl</kbd><kbd>Win</kbd><kbd>T</kbd>");
+});
+
+const { tokens, lookupContext, imageSentence, sizeError, readPaste, fromFile } = await vite.ssrLoadModule("/src/reading.ts");
+
+test("图片整句和普通文本共用精简结果、可查原文、整句返回", () => {
+  const raw = { sourceText: "We made it to the top.", translation: "我们成功登顶了。" };
+  const result = imageSentence(raw);
+  const props = { result, lookup: () => {}, toggle: () => {}, imageMode: "translate", pin: createElement("button", {className:"pin"}) };
+  const compact = renderToStaticMarkup(createElement(Content, {...props,expanded:false}));
+  assert.match(compact, /成功登顶.*复制译文.*识别原文/);
+  assert.doesNotMatch(compact,/made|复制原文|class="fold"|<img|叠译/);
+  assert.match(compact,/class="result-top"><div class="result-body">.*<\/p><\/div><button class="pin">/);
+  const open = renderToStaticMarkup(createElement(Content, {...props,expanded:true}));
+  assert.equal(open.match(/class="tool speech"/g)?.length, 1);
+  const bilingual = renderToStaticMarkup(createElement(Content, { ...props,
+    result: imageSentence({sourceText:"我们成功登顶了。",translation:"We made it to the top.",targetLanguage:"en"}),
+  }));
+  assert.equal(bilingual.match(/class="tool speech"/g)?.length, 2);
+  assert.match(open,/识别原文.*role="button".*made.*拖选查短语.*复制原文.*收起/);
+  const text = renderToStaticMarkup(createElement(Content, {...props,imageMode:undefined,back:()=>{}}));
+  assert.match(text,/原文.*made.*整句/);
+  assert.doesNotMatch(text,/识别原文/);
+});
+
+function imageCard(blocks, overrides = {}) {
+  const translation = blocks.map(b => b.text || b.rows.map(cells => cells.join("\t")).join("\n")).join("\n\n");
+  const result = imageSentence({ sourceText:"Opening the guide...", translation, blocks, targetLanguage:"zh-Hans" });
+  const html = renderToStaticMarkup(createElement(Content, {
+    result, expanded:false, lookup:()=>{}, toggle:()=>{}, toggleBlock:()=>{}, imageMode:"translate", ...overrides,
+  }));
+  return { html, result };
+}
+
+test("图文预览先读标题和正文，配图、次要信息与原文可以独立展开", async () => {
+  const {readingActions} = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+  const {readingCandidate} = await vite.ssrLoadModule("/src/explanationViewModel.ts");
+  const blocks = [
+    {type:"meta", text:"X 文章"}, {type:"title", text:"如何构建任务调度器"},
+    {type:"paragraph", text:"让两个进程同时执行任务时……"},
+    {type:"figure", text:"调度器\n工作进程\n调度器 → 工作进程 · 分配"},
+    {type:"aside", text:"转发\n点赞"},
+  ];
+  const {html, result} = imageCard(blocks);
+  assert.match(html, /image-meta.*X 文章.*<h2>如何构建任务调度器<\/h2>.*<p>让两个进程同时执行任务时……<\/p>/);
+  assert.match(html, /示意图文字.*3 项.*附加信息.*2 项.*复制完整译文.*识别原文/);
+  assert.match(html, /image-hint">调度器 · 工作进程<.*image-hint">转发 · 点赞</);
+  assert.doesNotMatch(html, /image-diagram|工作进程 · 分配|Opening|复制原文/);
+  assert.equal(readingCandidate(result,false,false),true);
+  assert.ok(readingActions(result).output.includes("调度器 → 工作进程 · 分配"));
+  assert.ok(readingActions(result).output.endsWith("转发\n点赞"));
+  const figure = imageCard(blocks,{openBlocks:[3],reading:true}).html;
+  assert.match(figure, /aria-expanded="true".*示意图文字.*工作进程.*<span>→<\/span>/);
+  assert.doesNotMatch(figure,/<p>转发|Opening|拖选查短语/);
+  const source = imageCard(blocks,{expanded:true,openBlocks:[4]}).html;
+  assert.match(source,/转发[\s\S]*点赞.*识别原文.*Opening.*复制原文.*收起/);
+  assert.doesNotMatch(source,/image-diagram|工作进程 · 分配/);
+  const extract = imageCard(blocks,{imageMode:"extract"}).html;
+  assert.doesNotMatch(extract,/示意图文字|任务调度器|复制完整译文/);
+});
+
+test("流程图、菜单和表格直接展示，保留方向、重复项、空格和安全文本", () => {
+  const {html,result} = imageCard([
+    {type:"heading",text:"文件"},{type:"menu",text:"关闭\n保存"},
+    {type:"heading",text:"窗口"},{type:"menu",text:"关闭\n最小化"},
+    {type:"diagram",text:"甲 ← 乙\n丙 ↔ 丁"},
+    {type:"table",header:true,rows:[["名称","数量","价格"],["<script>","","0"]]},
+    {type:"list",text:"打开\n确认"},
   ]);
-
-  assert.match(panel, /event\.key === "Escape"[\s\S]*onBack\(\)/);
-  assert.match(panel, /className="quick-ai-panel__back"[\s\S]*onClick=\{onBack\}/);
-  assert.match(panel, /aria-label="返回搜索"/);
-  assert.match(panel, /messageScrollStateRef/);
-  assert.match(panel, /distanceFromBottom < 80/);
-  assert.match(app, /onBack=\{returnToCommandInput\}/);
-  assert.match(app, /centeredMode === "explanation"[\s\S]*commandStage !== "result"/);
-  assert.match(rust, /current_overlay_window_stage/);
-  assert.match(rust, /resize_overlay_window\(&window, get_current_overlay_window_stage\(\)\?\)/);
+  assert.equal(preferredAnchoredWidth(result),520);
+  assert.match(html,/<h3>文件<\/h3>.*关闭.*保存.*<h3>窗口<\/h3>.*关闭.*最小化/);
+  assert.match(html,/甲 <span>←<\/span> 乙.*丙 <span>↔<\/span> 丁/);
+  assert.match(html,/<thead>.*<th scope="col">价格<\/th>.*<td>&lt;script&gt;<\/td><td><\/td><td>0<\/td>/);
+  assert.match(html,/class="image-list"><li>打开<\/li><li>确认<\/li>/);
+  assert.doesNotMatch(html,/示意图文字|<script>/);
+  const plain = imageCard([{type:"table", rows:[["一","二"],["三","四"]]}]);
+  assert.doesNotMatch(plain.html,/<thead>/);
 });
 
-test("首次 Quick AI 等待态左对齐，搜索入口使用两层 Esc", async () => {
-  const [app, panel, commandInput, resultPanel] = await Promise.all([
-    readFile("src/App.tsx", "utf8"),
-    readFile("src/components/QuickAiPanel.tsx", "utf8"),
-    readFile("src/components/CenteredCommandInput.tsx", "utf8"),
-    readFile("src/components/CenteredResultPanel.tsx", "utf8"),
-  ]);
-
-  assert.match(panel, /const conversationIsEmpty = messages\.length === 0 && !pendingMessage/);
-  assert.match(panel, /quick-ai-panel__messages\$\{conversationIsEmpty \? " is-empty" : ""\}/);
-  assert.match(commandInput, /event\.key === "Escape"[\s\S]*if \(value \|\| loading \|\| error\)[\s\S]*onValueChange\(""\)[\s\S]*onOpenChange\(false\)/);
-  assert.match(resultPanel, /event\.key === "Escape"[\s\S]*onQueryChange\(""\)/);
-  assert.doesNotMatch(resultPanel, /onOpenChange/);
-
-  const change = section(
-    app,
-    "function handleCommandValueChange",
-    "async function submitCommand",
-  );
-  const submit = section(
-    app,
-    "async function submitCommand",
-    "async function sendQuickAiMessage",
-  );
-  assert.match(change, /explanationRequests\.invalidate\("manual"\)/);
-  assert.match(submit, /explanationRequests\.begin\("manual"\)/);
-  assert.match(submit, /explanationRequests\.isCurrent\("manual", requestKey\)/);
-  assert.match(submit, /isExplanationRequestCancelled/);
+test("只有展开的长文超过屏幕可用高度时才切换布局，短句与精简卡保持原样", async () => {
+  const { readingCandidate } = await vite.ssrLoadModule("/src/explanationViewModel.ts");
+  const { needsReadingLayout } = await vite.ssrLoadModule("/src/useOverlay.ts");
+  const short = imageSentence({sourceText:"今日はいい天気です。", translation:"今天天气很好。"});
+  const passage = imageSentence({ sourceText:"春になると花が咲きます。".repeat(16), translation:"春天到了，花开了。".repeat(16) });
+  assert.equal(readingCandidate(short, true, false), false);
+  assert.equal(readingCandidate(passage, false, false), false);
+  assert.equal(readingCandidate({...passage,kind:"word"}, true, false), false);
+  assert.equal(readingCandidate(passage, false, true), true);
+  assert.equal(readingCandidate(passage, true, false), true);
+  assert.equal(needsReadingLayout(true, 580, 579.5), false);
+  assert.equal(needsReadingLayout(true, 680, 579.5), true);
+  assert.equal(needsReadingLayout(true, 680, 750), false);
+  assert.equal(needsReadingLayout(false, 680, 579.5), false);
+  const props = {lookup: () => {}, toggle: () => {}, pin: createElement("button",{className:"pin"})};
+  const compact = renderToStaticMarkup(createElement(Content,{...props,result:passage,reading:true,expanded:false}));
+  assert.doesNotMatch(compact,/class="explanation reader"|原文.*春になると|复制原文/);
+  const open = renderToStaticMarkup(createElement(Content,{...props,result:short,expanded:true}));
+  assert.match(open,/今天天气很好。.*原文.*class="source-actions".*复制原文.*class="pin".*收起/);
+  assert.doesNotMatch(open,/reading-head|reading-lookup/);
 });
 
-test("ExplanationCard 通知、原始上下文与 Rust requestKey 权威保持同一链路", async () => {
-  const [app, rust, lib, uia] = await Promise.all([
-    readFile("src/App.tsx", "utf8"),
-    readFile("src-tauri/src/deepseek_explanation.rs", "utf8"),
-    readFile("src-tauri/src/lib.rs", "utf8"),
-    readFile("src-tauri/src/windows_uia.rs", "utf8"),
-  ]);
-  const anchored = section(app, "const runAnchoredQuery", "const handleAnchoredContentSizeChange");
-  const manual = section(app, "async function submitCommand", "async function sendQuickAiMessage");
-
-  assert.match(anchored, /contextText: capturedContextForRecord\(capture\.contextText\)/);
-  assert.match(anchored, /minimalContextText: capture\.minimalContext \?\? null/);
-  assert.match(anchored, /requestScope: "anchored"/);
-  assert.match(anchored, /isCurrent\("anchored", requestKey\)[\s\S]*notifyLearningRecordCreated\(\)/);
-  assert.match(manual, /requestScope: "manual"/);
-  assert.match(manual, /minimalContextText: null/);
-  assert.match(manual, /isCurrent\("manual", requestKey\)[\s\S]*notifyLearningRecordCreated\(\)/);
-  assert.match(rust, /commit_if_current\([\s\S]*learning_records::save_for_app/);
-  assert.match(rust, /Abortable::new\(provider_request, abort_registration\)/);
-  assert.match(lib, /fn hide_overlay_window[\s\S]*cancel_explanation_scope/);
-  assert.match(lib, /fn hide_anchored_overlay_window[\s\S]*cancel_explanation_scope/);
-  assert.match(lib, /WindowEvent::Focused\(false\)[\s\S]*cancel_all_explanation_requests/);
-  assert.match(lib, /WindowEvent::CloseRequested[\s\S]*is_active_overlay_label[\s\S]*cancel_all_explanation_requests/);
-  assert.doesNotMatch(lib, /serde_json::to_string\(&capture\)/);
-  assert.match(lib, /READRAY_UIA_CAPTURE ok=\{\} selected_chars=\{\} has_context=\{\}/);
-  assert.match(lib, /windows_uia::capture_foreground_with_retry\(\)/);
-  assert.match(uia, /const UIA_CAPTURE_RETRY_DELAYS_MS: \[u64; 2\] = \[40, 80\]/);
-  assert.match(uia, /pub fn capture_foreground_with_retry\(\)/);
-  assert.match(uia, /retry\.foreground\.hwnd != initial_foreground_hwnd/);
+test("长文的图钉和查词栏在滚动区外，识别原文和译文各保留一处复制操作", async () => {
+  const result = imageSentence({sourceText:"今日はいい天気です。".repeat(10),translation:"今天天气很好。".repeat(10),targetLanguage:"zh-Hans"});
+  const props = {result, reading:true, expanded:true, lookup:()=>{}, toggle:()=>{}, pin:createElement("button",{className:"pin"})};
+  const open = renderToStaticMarkup(createElement(Content,{...props,imageMode:"translate",back:()=>{}}));
+  const [body,footer] = open.split('class="result-tools"');
+  assert.match(body,/reading-head.*class="pin".*class="result-body".*reading-section.*识别原文.*复制原文.*class="source"/);
+  assert.doesNotMatch(body,/source-actions|拖选查短语|复制译文/);
+  assert.match(footer,/整句.*复制译文.*reading-lookup.*拖选查短语.*收起/);
+  assert.equal(open.match(/class="tool speech"/g)?.length,1);
+  const extract = renderToStaticMarkup(createElement(Content,{...props,imageMode:"extract",expanded:false}));
+  assert.match(extract,/识别原文.*class="result-body".*class="result-tools".*复制原文.*拖选查短语/);
+  assert.doesNotMatch(extract,/复制译文|收起|今天天气很好。/);
+  const text = renderToStaticMarkup(createElement(Content,{...props,
+    result:{...result,kind:"paragraph",summary:"保留概括。",keyPoints:[{expression:"天気",meaning:"天气"}]}}));
+  assert.match(text,/原文.*关键表达.*天気.*概括.*保留概括。.*result-tools/);
+  const { LookupAction } = await vite.ssrLoadModule("/src/components/ReadingTools.tsx");
+  const selection = renderToStaticMarkup(createElement(LookupAction,{
+    phrase:{term:"いい天気",start:3},text:result.sourceText,lookup:()=>{},
+  }));
+  assert.match(selection,/查词.*いい天気/);
+  assert.doesNotMatch(selection,/拖选查短语/);
 });
 
-test("划词卡片默认延迟显示紧凑加载卡，减少动态效果时等待最终结果", async () => {
-  const [app, preferences, popover, lib, styles] = await Promise.all([
-    readFile("src/App.tsx", "utf8"),
-    readFile("src/appPreferences.ts", "utf8"),
-    readFile("src/components/AnchoredResultPopover.tsx", "utf8"),
-    readFile("src-tauri/src/lib.rs", "utf8"),
-    readFile("src/App.css", "utf8"),
-  ]);
-  const anchored = section(
-    app,
-    "const runAnchoredQuery",
-    "const handleAnchoredContentSizeChange",
-  );
-  const beforeProviderRequest = section(
-    anchored,
-    "const runAnchoredQuery",
-    'const card = await invoke<ExplanationCard>("create_explanation_card"',
-  );
-
-  assert.doesNotMatch(anchored, /stage: "loading"/);
-  assert.match(preferences, /selectionExplanationDisplayMode: "standard"/);
-  assert.match(beforeProviderRequest, /selectionExplanationDisplayMode === "standard"/);
-  assert.match(
-    beforeProviderRequest,
-    /window\.setTimeout[\s\S]*ANCHORED_LOADING_GRACE_MS/,
-  );
-  assert.match(beforeProviderRequest, /present_anchored_loading_window/);
-  assert.match(app, /const ANCHORED_LOADING_GRACE_MS = 100/);
-  assert.match(anchored, /setAnchoredResult\(mapExplanationCard\(card\)\)/);
-  assert.match(anchored, /setAnchoredStage\("result"\)/);
-  assert.match(app, /anchoredResizePending/);
-  assert.match(app, /anchoredResizeGeneration/);
-  assert.match(app, /anchoredWindowPresented/);
-  assert.match(app, /prepare_anchored_overlay_window/);
-  assert.match(app, /setAnchoredPreparing\(true\)/);
-  assert.match(app, /shouldPresent[\s\S]*present_anchored_overlay_window[\s\S]*resize_anchored_overlay_window/);
-  assert.match(popover, /element\.style\.maxWidth = "none"/);
-  assert.match(popover, /settleTimer = window\.setTimeout/);
-  assert.match(app, /正在生成语境解释/);
-  assert.doesNotMatch(lib, /AnchoredOverlayStage::Loading/);
-  assert.doesNotMatch(lib, /READRAY_ANCHORED_OVERLAY_WAKE/);
-  assert.match(lib, /fn set_native_window_opacity[\s\S]*SetLayeredWindowAttributes/);
-  assert.match(lib, /fn show_anchored_measurement_window[\s\S]*set_native_window_opacity\(window, 0\)[\s\S]*set_ignore_cursor_events\(true\)[\s\S]*window\.show\(\)/);
-  assert.match(lib, /preparation_anchor[\s\S]*show_anchored_measurement_window[\s\S]*READRAY_ANCHORED_OVERLAY_PREPARE=ok/);
-  assert.match(lib, /fn show_and_focus[\s\S]*set_native_window_opacity\(window, u8::MAX\)[\s\S]*set_ignore_cursor_events\(false\)/);
-  assert.match(lib, /fn present_anchored_loading_window[\s\S]*LogicalSize::new\(ANCHORED_LOADING_WIDTH, ANCHORED_LOADING_HEIGHT\)[\s\S]*set_ignore_cursor_events\(true\)[\s\S]*set_native_window_opacity\(&window, u8::MAX\)[\s\S]*window\.show\(\)/);
-  assert.doesNotMatch(
-    section(lib, "fn present_anchored_loading_window", "fn present_anchored_overlay_window"),
-    /show_and_focus|set_focus/,
-  );
-  assert.match(lib, /fn present_anchored_overlay_window[\s\S]*place_anchored_overlay_window[\s\S]*show_and_focus/);
-  assert.match(lib, /READRAY_ANCHORED_OVERLAY_PRESENT=ok width=/);
-  assert.match(styles, /html\.is-anchored-preparing[\s\S]*visibility:\s*hidden\s*!important[\s\S]*pointer-events:\s*none\s*!important/);
+test("仅取字保留可复制的纯文本，恶意内容不会作为 HTML 执行", () => {
+  const result = imageSentence({sourceText:"<script>alert(1)</script>"});
+  const html = renderToStaticMarkup(createElement(Content, {result, lookup:()=>{}, imageMode:"extract"}));
+  assert.match(html,/识别原文.*&lt;.*复制原文/);
+  assert.doesNotMatch(html,/<script>|复制译文/);
 });
 
-test("解释卡片原窗口晋升为固定卡，后台补建下一查询窗口", async () => {
-  const [app, popover, drag, pinned, lib, styles] = await Promise.all([
-    readFile("src/App.tsx", "utf8"),
-    readFile("src/components/AnchoredResultPopover.tsx", "utf8"),
-    readFile("src/overlayWindowDrag.ts", "utf8"),
-    readFile("src-tauri/src/pinned_cards.rs", "utf8"),
-    readFile("src-tauri/src/lib.rs", "utf8"),
-    readFile("src/App.css", "utf8"),
-  ]);
-  const pinAction = section(
-    app,
-    "const pinAnchoredCard",
-    "const consumeOverlayIntent",
-  );
-  const promotion = section(
-    pinned,
-    "pub(crate) async fn promote_overlay_to_pinned_card",
-    "fn ensure_pinned_card_window",
-  );
-  const pinnedClose = section(
-    pinned,
-    "pub(crate) fn close_pinned_card",
-    "pub(crate) fn begin_pinned_card_drag",
-  );
-  const focusLost = section(
-    lib,
-    "WindowEvent::Focused(false)",
-    ".invoke_handler(tauri::generate_handler![",
-  );
-
-  assert.match(
-    pinAction,
-    /invoke\("promote_overlay_to_pinned_card", \{[\s\S]*card: anchoredCard[\s\S]*sourceWindowHwnd: anchoredSourceWindowHwnd\.current/,
-  );
-  assert.doesNotMatch(
-    pinAction,
-    /create_explanation_card|save_for_app|learning_record|DeepSeek|provider_request/,
-  );
-  assert.match(pinAction, /setAnchoredPinned\(true\)/);
-  assert.match(pinAction, /anchoredResizeGeneration\.current \+= 1/);
-  assert.doesNotMatch(app, /function PinnedCardApp|view === "pinned-card"/);
-  assert.doesNotMatch(
-    app,
-    /get_pinned_card_payload|present_pinned_card_window|complete_pinned_card_handoff/,
-  );
-  assert.match(app, /onMouseDownCapture=\{handlePromotedPinnedMouseDownCapture\}/);
-  assert.match(app, /onDoubleClick=\{anchoredPinned \? closePromotedPinnedCard/);
-  assert.match(app, /current\.at - previous\.at <= 400/);
-  assert.match(app, /Math\.abs\(current\.screenX - previous\.screenX\) <= 6/);
-  assert.match(app, /anchoredPinned[\s\S]*pinnedCardDragCommands[\s\S]*anchoredWindowDragCommands/);
-  assert.match(app, /anchoredPinned \? undefined : handleAnchoredContentSizeChange/);
-  assert.match(app, /pinned: anchoredPinned \|\| anchoredPinPending/);
-  assert.doesNotMatch(app, /pending: anchoredPinPending/);
-  assert.match(app, /onChange: anchoredPinned[\s\S]*closePromotedPinnedCard/);
-
-  assert.match(popover, /event\.key === "Escape"[\s\S]*onOpenChange\(false\)/);
-  assert.match(popover, /className=\{`anchored-pin-button/);
-  assert.match(popover, /aria-pressed=\{pinControl\.pinned\}/);
-  assert.doesNotMatch(popover, /disabled=\{pinControl\.pending\}/);
-  assert.doesNotMatch(popover, /title=\{pinControl|固定成功|已固定/);
-  assert.match(drag, /begin: "begin_pinned_card_drag"/);
-  assert.match(drag, /drag: "drag_pinned_card"/);
-  assert.match(drag, /finish: "finish_pinned_card_drag"/);
-
-  assert.match(pinned, /const PINNED_CARD_LIMIT: usize = 8/);
-  assert.match(pinned, /pub\(crate\) async fn promote_overlay_to_pinned_card/);
-  assert.match(pinned, /ACTIVE_OVERLAY_LABEL/);
-  assert.match(pinned, /HashMap<String, PinnedCardEntry>/);
-  assert.match(promotion, /let pinned_label = window\.label\(\)\.to_string\(\)/);
-  assert.match(promotion, /WebviewWindowBuilder::new\([\s\S]*index\.html\?view=overlay/);
-  assert.doesNotMatch(promotion, /view=pinned-card/);
-  assert.match(promotion, /\.always_on_top\(true\)/);
-  assert.match(promotion, /\.skip_taskbar\(true\)/);
-  assert.match(promotion, /\.visible\(false\)/);
-  assert.ok(
-    promotion.indexOf("cards.insert") <
-      promotion.indexOf("WebviewWindowBuilder::new"),
-  );
-  assert.ok(
-    promotion.indexOf("WebviewWindowBuilder::new") <
-      promotion.indexOf("*active_label = next_overlay_label.clone()"),
-  );
-  assert.doesNotMatch(promotion, /window\.hide\(\)|window\.close\(\)|window\.set_size/);
-  assert.match(promotion, /window\.set_title\("ReadRay 固定解释"\)/);
-  assert.match(promotion, /restore_source_window_focus/);
-  assert.match(pinned, /fn restore_source_before_selection_capture/);
-  assert.match(lib, /restore_source_before_selection_capture\(app\)[\s\S]*Duration::from_millis\(24\)[\s\S]*capture_foreground_with_retry/);
-  assert.match(pinnedClose, /window\.hide\(\)[\s\S]*forget_pinned_card/);
-  assert.match(pinnedClose, /std::thread::spawn[\s\S]*PINNED_CARD_CLOSE_DELAY_MS[\s\S]*closing_window\.close\(\)/);
-  assert.match(
-    focusLost,
-    /is_pinned_card_window\(window\.label\(\)\)[\s\S]*PINNED_CARD_FOCUS=lost_ignored[\s\S]*is_active_overlay_label\(window\.label\(\)\)[\s\S]*overlay_focus_grace_active/,
-  );
-  assert.match(lib, /active_overlay_window\(app\)[\s\S]*show_anchored_measurement_window/);
-  assert.match(lib, /active_overlay_label\(\)[\s\S]*emit_to\(label\.as_str\(\)/);
-  assert.match(lib, /CloseRequested \{ \.\. \}[\s\S]*is_pinned_card_window[\s\S]*forget_pinned_card/);
-  assert.match(lib, /promote_overlay_to_pinned_card/);
-
-  assert.match(styles, /\.anchored-pin-button svg[\s\S]*rotate\(-14deg\)/);
-  assert.match(styles, /\.anchored-pin-button\.is-pinned[\s\S]*var\(--rr-color-amber\)/);
-  assert.match(styles, /\.anchored-pin-button\.is-pinned svg[\s\S]*rotate\(0deg\)/);
+test("查词保留技术标识、连字符，按点击位置提取同词所在句", () => {
+  const text = "We went to the bank. They sat on the river bank.";
+  assert.equal(lookupContext(text,"bank",text.lastIndexOf("bank")),"They sat on the river bank.");
+  assert.equal(lookupContext(text,"river bank",text.indexOf("river")),"They sat on the river bank.");
+  assert.equal(lookupContext("你好！我们去银行。","银行",6),"我们去银行。");
+  assert.deepEqual(tokens("“round-trip。” .NET C++ C# HTTP/2 foo_bar don’t").map(w=>w.text),
+    ["round-trip",".NET","C++","C#","HTTP/2","foo_bar","don’t"]);
 });
 
-test("搜索框与 Quick AI 同宽同首行高，并从固定顶边向下展开", async () => {
-  const [rust, configSource, styles] = await Promise.all([
-    readFile("src-tauri/src/lib.rs", "utf8"),
-    readFile("src-tauri/tauri.conf.json", "utf8"),
-    readFile("src/App.css", "utf8"),
-  ]);
-  const config = JSON.parse(configSource);
-  const overlay = config.app.windows.find((window) => window.label === "overlay");
-
-  assert.equal(overlay.width, 750);
-  assert.equal(overlay.height, 58);
-  assert.equal(overlay.minHeight, 58);
-  assert.match(rust, /Self::Input => LogicalSize::new\(750\.0, 58\.0\)/);
-  assert.match(rust, /Self::QuickAi => LogicalSize::new\(750\.0, 500\.0\)/);
-  assert.match(rust, /uses_drawer_anchor_with/);
-  assert.match(rust, /\(previous_size\.width - next_size\.width\) \/ 2\.0/);
-  assert.match(rust, /y: f64::from\(position\.y\) \/ scale_factor/);
-  assert.match(styles, /\.centered-command-input \{[\s\S]*inset: 0;[\s\S]*width: 100vw;/);
-  assert.match(styles, /\.centered-command-input__box \{[\s\S]*min-height: 58px;/);
-  assert.match(styles, /\.quick-ai-panel \{[\s\S]*grid-template-rows: 58px/);
-  const focusedInput = section(
-    styles,
-    ".centered-command-input__box:focus-within,",
-    ".centered-command-input__box:focus-within::before",
-  );
-  assert.doesNotMatch(focusedInput, /transform:/);
-  assert.match(styles, /animation: quick-ai-drawer-open 180ms/);
-  assert.match(styles, /@keyframes quick-ai-drawer-open/);
-  assert.match(styles, /calc\(100% - 58px\)/);
-  assert.match(styles, /prefers-reduced-motion[\s\S]*\.quick-ai-panel \{\s*animation: none;/);
+test("目标语言仅提供自动和中英日韩，切换本地设置时同步更新预览", async t => {
+  const { readTargetLanguage, languages } = await vite.ssrLoadModule("/src/language.ts");
+  const previous = globalThis.window;
+  t.after(() => {
+    if (previous) globalThis.window = previous;
+    else delete globalThis.window;
+  });
+  let saved = null;
+  globalThis.window = {localStorage: {getItem: key => key === "readray.focus.targetLanguage" ? saved : null}};
+  assert.deepEqual(Object.keys(languages),["auto","zh-Hans","en","ja","ko"]);
+  for (const invalid of [null, "fr", "constructor", "__proto__"]) {
+    saved = invalid;
+    assert.equal(readTargetLanguage(), "auto");
+  }
+  for (const [code, preview] of [["auto","成功到达"], ["zh-Hans","成功到达"], ["en","make it"], ["ja","たどり着く"], ["ko","무사히 도착하다"]]) {
+    saved = code;
+    assert.equal(readTargetLanguage(), code);
+    const html = renderToStaticMarkup(createElement(Settings));
+    assert.match(html, /<label for="target-language">目标语言<\/label>/);
+    assert.equal(html.match(/<option /g)?.length,5);
+    assert.ok(html.includes('value="' + code + '" selected=""'));
+    assert.ok(html.includes(preview));
+  }
 });
 
-test("Overlay 历史按来源查询并在当前窗口打开完整历史页", async () => {
-  const [app, panel, shell, rust, historyPage] = await Promise.all([
-    readFile("src/App.tsx", "utf8"),
-    readFile("src/components/QuickAiPanel.tsx", "utf8"),
-    readFile("src/components/MainAppShell.tsx", "utf8"),
-    readFile("src-tauri/src/lib.rs", "utf8"),
-    readFile("src/components/ConversationHistoryPage.tsx", "utf8"),
-  ]);
-
-  assert.match(app, /list_recent_quick_ai_conversations[\s\S]*limit: 8, origin: "overlay"/);
-  assert.match(app, /list_all_quick_ai_conversations[\s\S]*origin: "overlay"/);
-  assert.match(app, /get_quick_ai_conversation/);
-  assert.match(app, /conversation\.origin !== "overlay"/);
-  assert.match(app, /quickAiSelectionRequestId/);
-  assert.match(app, /setQuickAiPage\("history"\)/);
-  assert.match(panel, /className="quick-ai-panel__history"/);
-  assert.match(panel, /className="quick-ai-panel__history-menu"/);
-  assert.match(panel, /quick-ai-panel__history-page/);
-  assert.match(panel, /onHistoryBack/);
-  assert.match(panel, /onNewConversation\(\)/);
-  assert.match(panel, /onConversationSelect\(conversationId\)/);
-  assert.match(panel, /document\.addEventListener\("pointerdown"/);
-  assert.doesNotMatch(panel, /quick-ai-panel__new-chat/);
-  assert.doesNotMatch(rust, /open_main_conversation_history/);
-  assert.doesNotMatch(rust, /OPEN_CONVERSATION_HISTORY_EVENT/);
-  assert.doesNotMatch(shell, /conversationHistoryRequestKey/);
-  assert.match(historyPage, /rr-conversation-history-source-filter/);
-  assert.match(historyPage, /conversationOriginLabels/);
+test("日文片段、假名和韩文保留点词位置及原句，混排技术词不丢失", () => {
+  const original = "庭に小さな犬がいます。犬とゲームをする。APIを呼ぶ。고양이가 좋아요.";
+  const list = tokens(original);
+  for (const {text,index} of list) assert.equal(original.slice(index,index+text.length),text);
+  const dog = list.find(item => item.text === "犬");
+  assert.ok(dog);
+  assert.equal(lookupContext(original,dog.text,dog.index), "庭に小さな犬がいます。");
+  assert.ok(list.some(item => item.text === "ゲーム"));
+  assert.ok(list.some(item => item.text === "API"));
+  assert.ok(list.some(item => item.text === "고양이가"));
+  assert.ok(tokens("こんにちは").length);
+  assert.ok(tokens("안녕하세요").length);
+  const selected = "庭に小さな犬がいます。犬とゲームをする";
+  assert.equal(lookupContext(original,selected,0), selected + "。");
 });
 
-test("Overlay 验收修正保留当前窗口边界与可恢复的交互反馈", async () => {
-  const [app, panel, styles] = await Promise.all([
-    readFile("src/App.tsx", "utf8"),
-    readFile("src/components/QuickAiPanel.tsx", "utf8"),
-    readFile("src/App.css", "utf8"),
-  ]);
-
-  assert.match(app, /onContextMenu=\{\(event\) => event\.preventDefault\(\)\}/);
-  assert.match(app, /rename_quick_ai_conversation/);
-  assert.match(app, /quickAiRenameRequestId/);
-  assert.match(app, /quickAiConversationRef\.current\?\.id !== conversationId/);
-  assert.match(panel, /className="quick-ai-panel__title-button"/);
-  assert.match(panel, /className="quick-ai-panel__title-input"/);
-  assert.match(panel, /size=\{getTitleInputSize\(renameDraft\)\}/);
-  assert.match(panel, /codePoint <= 0xff \? 1 : 2/);
-  assert.match(panel, /maxLength=\{80\}/);
-  assert.match(styles, /\.quick-ai-panel__identity \{[\s\S]*grid-template-rows: calc\(20px \* var\(--rr-ui-font-scale\)\) auto;/);
-  assert.match(styles, /\.quick-ai-panel__title-button \{[\s\S]*width: fit-content;[\s\S]*justify-self: start;/);
-  assert.match(styles, /\.quick-ai-panel__title-button:active \{\s*background: transparent;/);
-  assert.match(panel, /event\.key === "Enter" && !event\.nativeEvent\.isComposing/);
-  assert.match(panel, /event\.key === "Escape"[\s\S]*event\.stopPropagation\(\)/);
-  assert.match(panel, /className="quick-ai-panel__send"[\s\S]*<svg viewBox="0 0 24 24"/);
-  assert.doesNotMatch(panel, />\s*↗\s*</);
-  assert.match(panel, /<path d="M12 19V5" \/>/);
-  assert.match(styles, /\.quick-ai-panel__send \{[\s\S]*padding: 0;[\s\S]*line-height: 0;/);
-  assert.match(styles, /\.quick-ai-panel__send svg \{[\s\S]*display: block;/);
-  assert.doesNotMatch(panel, /<span>\{message\.role === "user" \? "你" : "AI"\}<\/span>/);
-  assert.doesNotMatch(panel, /<span>你<\/span>|<span>AI<\/span>/);
-  assert.match(panel, /data-text="Thinking…"/);
-  assert.match(styles, /@keyframes quick-ai-thinking-shimmer/);
-  assert.match(styles, /background-position: -125% 0/);
-  assert.match(styles, /background-position: 225% 0/);
-  assert.match(styles, /prefers-reduced-motion[\s\S]*quick-ai-panel__thinking-label::after/);
+test("非拉丁文字的复制和朗读遵循本次翻译方向", async () => {
+  const {readingActions} = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+  const word = {kind:"word",sourceText:"犬",learningTargetText:"犬",basicMeanings:["狗"],targetLanguage:"zh-Hans"};
+  assert.deepEqual(readingActions(word),{output:"狗",speechText:"犬"});
+  assert.deepEqual(readingActions({...word, targetLanguage:"ko",basicMeanings:["개"]}),{output:"개",speechText:"개"});
+  assert.deepEqual(readingActions({...word,sourceText:"狗",learningTargetText:"dog",targetLanguage:"en",reverse:true}),
+    {output:"dog",speechText:"dog"});
+  const image = imageSentence({sourceText:"개를 좋아해요.",translation:"我喜欢狗。",targetLanguage:"zh-Hans"});
+  assert.deepEqual(readingActions(image),{output:"我喜欢狗。",speechText:"개를 좋아해요."});
+  const phrase = {kind:"phrase",sourceText:"一只狗",learningTargetText:"一只狗",basicMeaning:"犬一匹",targetLanguage:"ja"};
+  assert.deepEqual(readingActions(phrase),{output:"犬一匹",speechText:"犬一匹"});
 });
 
-test("集成回归覆盖多行输入、Ctrl+N 与 loading/error/stopped 状态", async () => {
-  const [app, panel, styles, rust, conversationTests] = await Promise.all([
-    readFile("src/App.tsx", "utf8"),
-    readFile("src/components/QuickAiPanel.tsx", "utf8"),
-    readFile("src/App.css", "utf8"),
-    readFile("src-tauri/src/quick_ai.rs", "utf8"),
-    readFile("tests/conversationService.test.mjs", "utf8"),
-  ]);
+test("图片尺寸和输入格式在请求前拒绝异常值", async () => {
+  assert.equal(sizeError(3840,2160),"");
+  assert.ok(sizeError(1,30));
+  assert.ok(sizeError(8193,20));
+  assert.ok(sizeError(4000,4000));
+  await assert.rejects(fromFile({type:"image/svg+xml",size:99}), /PNG/);
+  await assert.rejects(fromFile({type:"image/png",size:12*1024*1024+1}), /12 MiB/);
+});
 
-  assert.match(panel, /const contentHeight = input\.scrollHeight/);
-  assert.match(panel, /Math\.min\(contentHeight, maxHeight\)/);
-  assert.match(panel, /contentHeight > maxHeight \? "auto" : "hidden"/);
-  assert.match(panel, /shouldSendMultilineMessage\([\s\S]*isComposing: event\.nativeEvent\.isComposing/);
-  assert.match(styles, /\.quick-ai-panel__composer textarea \{[\s\S]*max-height: 112px;[\s\S]*overflow-y: hidden;/);
+test("粘贴只读取本次动作的纯文本，忽略 HTML，不写剪贴板", async () => {
+  const calls = [];
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis,"navigator");
+  Object.defineProperty(globalThis,"navigator",{configurable:true, value:{clipboard:{
+    read:async()=>{calls.push("read"); return [{types:["text/html","text/plain"],getType:async type=>{
+      calls.push(type); return new Blob(["plain text"]);
+    }}];},
+    writeText:()=>calls.push("write"),
+  }}});
+  try {
+    assert.equal(await readPaste(),"plain text");
+    assert.deepEqual(calls,["read","text/plain"]);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis,"navigator",descriptor);
+    else delete globalThis.navigator;
+  }
+});
 
-  assert.match(panel, /event\.ctrlKey && event\.key\.toLowerCase\(\) === "n"/);
-  assert.match(panel, /event\.preventDefault\(\);\s*startNewConversation\(\);/);
-  const startNew = section(
-    app,
-    "const startNewQuickAiConversation",
-    "const showCommandOverlay",
-  );
-  assert.match(startNew, /quickAiRequestId\.current \+= 1/);
-  assert.match(startNew, /setQuickAiConversation\(null\)/);
-  assert.match(startNew, /setQuickAiDraft\(""\)/);
-  assert.doesNotMatch(startNew, /invoke|create_quick_ai_conversation/);
+test("设置含实时卡片、减少动态效果、截图绑定和上传告知", () => {
+  const html = renderToStaticMarkup(createElement(Settings));
+  assert.match(html,/截图快捷键/);
+  assert.match(html,/DeepSeek.*预览确认后发送/);
+  assert.match(html,/实时预览.*make it.*详细释义.*减少动态效果/);
+  assert.equal(preferredAnchoredWidth({kind:"word"}),344);
+});
 
-  assert.match(panel, /pendingMessage \? \([\s\S]*role="status"[\s\S]*aria-label="AI 正在思考"/);
-  assert.match(panel, /disabled=\{loading\}/);
-  assert.match(panel, /error \? <p className="quick-ai-panel__error">\{error\}<\/p>/);
-  assert.match(panel, /historyStatus === "loading" \|\| historyStatus === "idle"/);
-  assert.match(panel, /historyStatus === "error"/);
-  assert.match(panel, /allHistoryStatus === "loading" \|\| allHistoryStatus === "idle"/);
-  assert.match(panel, /allHistoryStatus === "error"/);
-  assert.match(panel, /onClick=\{onAllHistoryRetry\}/);
+test("直接翻译只对明确启用的手动框选生效，固定区域及临时预览不发送", async () => {
+  const {directCaptureEnabled, saveDirectCapture, shouldTranslateCapture} = await vite.ssrLoadModule("/src/reading.ts");
+  const desktop = {x: -1280, y: 0, width: 3200, height: 1080};
+  const store = new Map();
+  const previous = globalThis.window;
+  globalThis.window = {localStorage: {getItem: key => store.get(key), setItem: (key,value) => store.set(key,value)}};
+  try {
+    assert.equal(directCaptureEnabled(),false);
+    assert.equal(shouldTranslateCapture(desktop,true),false);
+    saveDirectCapture(true);
+    assert.equal(shouldTranslateCapture(desktop,true),true);
+    assert.equal(shouldTranslateCapture(desktop,false),false);
+    assert.equal(shouldTranslateCapture(undefined,true),false);
+    saveDirectCapture(false);
+    assert.equal(shouldTranslateCapture(desktop,true),false);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
 
-  assert.match(rust, /pub enum QuickAiStreamEvent \{[\s\S]*Stopped/);
-  assert.match(rust, /sender\.send\(QuickAiStreamEvent::Stopped\)/);
-  assert.match(conversationTests, /用户停止后 assistant 未落库时返回 pending 且可重试/);
-  assert.match(conversationTests, /assert\.equal\(stoppedResult\.status, "pending"\)/);
+test("朗读只由点击触发，正常播放后关闭，取消和迟到的数据不会再次发声", async t => {
+  const { playSpeech } = await vite.ssrLoadModule("/src/speech.ts");
+  const { Speak } = await vite.ssrLoadModule("/src/components/ReadingTools.tsx");
+  const previousWindow = globalThis.window;
+  const previousAudio = globalThis.AudioContext;
+  globalThis.window = { crypto: globalThis.crypto };
+  t.after(() => {
+    clearMocks();
+    if (previousWindow) globalThis.window = previousWindow;
+    else delete globalThis.window;
+    if (previousAudio) globalThis.AudioContext = previousAudio;
+    else delete globalThis.AudioContext;
+  });
+  let closed = 0;
+  const starts = [];
+  const samples = [];
+  globalThis.AudioContext = class {
+    currentTime = 0;
+    async resume() {}
+    async close() { closed++; }
+    createBuffer(channels, length, rate) {
+      assert.equal(channels, 1);
+      assert.equal(rate, 24000);
+      const data = new Float32Array(length);
+      samples.push(data);
+      return { duration: length / rate, getChannelData: () => data };
+    }
+    createBufferSource() {
+      return { connect() {}, disconnect() {}, start() { starts.push(this); } };
+    }
+  };
+  const calls = [];
+  const frames = [new Uint8Array([0,128,0,0,255,127]).buffer, new ArrayBuffer(0)];
+  mockWindows("overlay");
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, ...args });
+    if (cmd === "speech_frame") return frames.shift();
+  }, { shouldMockEvents: true });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const states = [];
+  const update = state => states.push(state);
+  const html = renderToStaticMarkup(createElement(Speak, { text: "you" }));
+  assert.match(html, /海星女声.*DeepSeek TTS/);
+  assert.deepEqual(calls, []);
+  playSpeech("you", update);
+  await flush();
+  assert.deepEqual(states, ["loading", "playing"]);
+  assert.deepEqual([...samples[0]], [-1, 0, 32767 / 32768]);
+  assert.equal(starts.length, 1);
+  starts[0].onended();
+  assert.equal(states.at(-1), "idle");
+  assert.equal(closed, 1);
+  assert.deepEqual(calls.map(c => c.cmd), ["begin_speech", "speech_frame", "speech_frame", "stop_speech"]);
+  assert.equal(calls[0].text, "you");
+  assert.equal(calls[0].token, calls.at(-1).token);
+
+  let deliver;
+  frames.push(new Promise(resolve => { deliver = resolve; }));
+  const cancel = playSpeech("where are you", update);
+  await flush();
+  assert.equal(states.at(-1), "loading");
+  cancel();
+  deliver(new ArrayBuffer(24));
+  await flush();
+  assert.equal(starts.length, 1);
+  assert.equal(closed, 2);
+  assert.equal(states.at(-1), "idle");
+  assert.deepEqual(calls.slice(4).map(c => c.cmd), ["begin_speech", "speech_frame", "stop_speech"]);
+
+  frames.push(Promise.resolve().then(() => { throw "语音服务暂不可用。"; }));
+  playSpeech("who are you", update);
+  await flush();
+  assert.equal(states.at(-1), "error");
+  assert.equal(starts.length, 1);
+  assert.equal(closed, 3);
+  assert.deepEqual(calls.slice(7).map(c => c.cmd), ["begin_speech", "speech_frame", "stop_speech"]);
+});
+
+const { Requests, Tickets, waitLabel, retryLabel, needsSettings } = await vite.ssrLoadModule("/src/interaction.ts");
+
+test("取词提示只允许同一请求向前推进一次，关闭后迟到的事件不能恢复窗口", () => {
+  const queue = new Tickets();
+  assert.ok(queue.accept({id:1,entry:"probing"}));
+  assert.ok(!queue.accept({id:1,entry:"probing"}));
+  assert.ok(queue.accept({id:1,entry:"selection"}));
+  assert.ok(!queue.accept({id:1,entry:"selection"}));
+  assert.ok(queue.accept({id:3,entry:"probing"}));
+  assert.ok(!queue.accept({id:2,entry:"tools"}));
+  queue.hide(1);
+  assert.ok(queue.accept({id:3,entry:"tools"}));
+  assert.ok(queue.accept({id:4,entry:"probing"}));
+  queue.hide(4);
+  assert.ok(!queue.accept({id:4,entry:"selection"}));
+  queue.hide(5);
+  assert.ok(!queue.accept({id:5,entry:"probing"}));
+  assert.ok(queue.accept({id:6,entry:"selection"}));
+  assert.ok(!queue.accept({id:6,entry:"probing"}));
+});
+
+test("图片操作去重、取消和重试相互隔离，计时器不会取消新请求", t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const requests = new Requests();
+  const job = {kind:"image", picture:{data:"synthetic"}, mode:"translate"};
+  const expired = [];
+  const timeout = n => expired.push(n);
+  const first = requests.start(job,timeout);
+  assert.equal(requests.start({...job},timeout), undefined);
+  t.mock.timers.tick(5000);
+  const cancelled = requests.next();
+  assert.ok(cancelled > first && !requests.current(first));
+  const retry = requests.start(job,timeout);
+  requests.finish(first);
+  t.mock.timers.tick(37_999);
+  assert.deepEqual(expired,[]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(expired,[retry+1]);
+  assert.ok(!requests.current(retry));
+  const extraction = requests.start({...job,mode:"extract"},timeout);
+  requests.finish(extraction);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(expired,[retry+1]);
+});
+
+test("连续查词只接受最后一次结果，同一词的新语境可立即替换旧请求", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const requests = new Requests();
+  const events = [];
+  const job = {kind:"text",query:"bank",context:"river bank"};
+  let deliver;
+  const old = new Promise(resolve => {deliver = resolve;});
+  async function submit(job, response) {
+    const n = requests.start(job, () => events.push("timeout"));
+    if (!n) return;
+    try {
+      const value = await response;
+      if (requests.current(n)) events.push(value);
+    } finally {requests.finish(n);}
+  }
+  const first = submit(job,old);
+  await submit(job,"重复点击");
+  await submit({...job,context:"my bank"},"银行");
+  deliver("河岸");
+  await first;
+  t.mock.timers.tick(13_000);
+  assert.deepEqual(events,["银行"]);
+  const n = requests.start(job,() => events.push("timeout"));
+  t.mock.timers.tick(13_000);
+  assert.ok(!requests.current(n));
+  assert.deepEqual(events,["银行","timeout"]);
+});
+
+test("固定卡在查词期间修改目标语言，重新点击同一词会使用新语言", () => {
+  const requests = new Requests();
+  const job = {kind:"text",query:"犬",context:"犬を飼っています。"};
+  const first = requests.start(job,assert.fail,"zh-Hans");
+  assert.equal(requests.start(job,assert.fail,"zh-Hans"),undefined);
+  const second = requests.start(job,assert.fail,"ko");
+  assert.ok(second > first && !requests.current(first));
+  requests.finish(second);
+});
+
+test("查词中保留原文和图钉，等待与重试文案说明将要执行的操作", () => {
+  const result = imageSentence({sourceText:"They sat on the bank.",translation:"他们坐在岸边。"});
+  const html = renderToStaticMarkup(createElement(Content, {
+    result, lookup:()=>{}, expanded:true, reading:true, imageMode:"translate",
+    pin:createElement("button",{className:"pin"}), activity:createElement("div",{role:"status"},"正在查词"),
+  }));
+  assert.match(html,/class="pin".*他们坐在岸边。.*识别原文.*bank.*正在查词/);
+  assert.doesNotMatch(html,/class="result-tools"/);
+  for (const [job,label,retry] of [
+    [{kind:"image",mode:"extract"},"正在取字","重新取字"],
+    [{kind:"image",mode:"translate"},"识图翻译中","重译图片"],
+    [{kind:"text",query:"apple"},"正在翻译","重新翻译"],
+    [{kind:"text",query:"bank",context:"river bank"},"正在查词","重新查词"],
+  ]) {
+    assert.equal(waitLabel(job),label);
+    assert.equal(retryLabel(job),retry);
+  }
+  assert.ok(needsSettings("API Key 无效"));
+  assert.ok(!needsSettings("网络连接出现问题，请检查网络后重试。"));
+});
+
+test("折叠预览仅显示现有的短标签，去重且不虚构图中关系", async () => {
+  const {previewLabels} = await vite.ssrLoadModule("/src/components/ImageTranslation.tsx");
+  assert.equal(previewLabels(["编排器","编排器 → worker","Claude Code","Codex","other"]), "编排器 · Claude Code · Codex");
+  assert.equal(previewLabels(["x".repeat(25)]), "");
+  assert.equal(previewLabels([]),"");
+  const {html} = imageCard([{type:"paragraph",text:"正文"},{type:"figure",text:"<script>"}]);
+  assert.match(html,/image-hint">&lt;script&gt;/);
+  assert.doesNotMatch(html,/<script>/);
+});
+
+test("语音停滞时释放资源，超时后抵达的帧不能开始播放", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {playSpeech} = await vite.ssrLoadModule("/src/speech.ts");
+  const saved = {window:globalThis.window, AudioContext:globalThis.AudioContext};
+  globalThis.window = { crypto: globalThis.crypto };
+  let closed = 0, delivered = 0, resolveFrame;
+  const frame = new Promise(resolve => {resolveFrame = resolve;});
+  globalThis.AudioContext = class {
+    currentTime = 0;
+    async resume() {}
+    async close() { closed++; }
+    createBuffer() { delivered++; }
+  };
+  t.after(() => {
+    clearMocks();
+    for (const [key,value] of Object.entries(saved)) {
+      if (value === undefined) delete globalThis[key]; else globalThis[key] = value;
+    }
+  });
+  const calls = [], states = [];
+  mockWindows("overlay");
+  mockIPC(cmd => {
+    calls.push(cmd);
+    if (cmd === "speech_frame") return frame;
+  },{shouldMockEvents:true});
+  playSpeech("synthetic", (status,message) => states.push({status,message}));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(15_000);
+  resolveFrame(new ArrayBuffer(24));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(states.map(s=>s.status),["loading","error"]);
+  assert.match(states.at(-1).message,/超时/);
+  assert.equal(closed,1);
+  assert.equal(delivered,0);
+  assert.deepEqual(calls,["begin_speech","speech_frame","stop_speech"]);
 });

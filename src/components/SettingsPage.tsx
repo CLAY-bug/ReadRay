@@ -1,2273 +1,327 @@
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
-} from "react";
-import type { SettingsService } from "../settingsService";
-import { appUpdateService } from "../appUpdateService";
-import { useAppUpdateState } from "../useAppUpdateState";
-import type { AppPreferenceSaveOutcome } from "../appPreferenceSaveCoordinator";
-import type { AppThemeController } from "../useAppTheme";
-import type {
-  ThemeMutationOutcome,
-  ThemeMutationRetry,
-} from "../themeMutationCoordinator";
-import type { ThemeMode } from "../themeProtocol";
-import { desktopSaveCoordinator } from "../desktopLifecycle";
-import {
-  DEFAULT_APP_PREFERENCES,
-  shortcutBindingIdentity,
-  shortcutBindingParts,
-  validateShortcutBinding,
-  type AppPreferences,
-  type ShortcutBinding,
-} from "../appPreferences";
-import {
-  BalanceRefreshController,
-  reduceBalanceRefreshState,
-  type BalanceRefreshState,
-} from "../settingsBalanceRefresh";
-import {
-  isSettingsOperationCurrent,
-  suggestedBackupFileName,
-  validateApiKeyDraft,
-  type DatabaseBackupResult,
-  type DeepSeekBalance,
-  type ModelUsageCategory,
-  type ModelUsageRange,
-  type ModelUsageSummary,
-  type SettingsSnapshot,
-} from "../settingsViewModel";
-import geistLicense from "../assets/fonts/licenses/Geist-OFL.txt?raw";
-import newsreaderLicense from "../assets/fonts/licenses/Newsreader-OFL.txt?raw";
-import sourceHanSansLicense from "../assets/fonts/licenses/Source-Han-Sans-OFL.txt?raw";
-import sourceHanSerifLicense from "../assets/fonts/licenses/Source-Han-Serif-OFL.txt?raw";
-import flexokiLicense from "../assets/flexoki-LICENSE.txt?raw";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import Icon from "./Icon";
+import { themes, useTheme, type Theme } from "../theme";
+import ExplanationResultContent from "./ExplanationResultContent";
+import { useMotion } from "../theme";
+import { directCaptureEnabled, saveDirectCapture } from "../reading";
+import { languages, useTargetLanguage, type TargetLanguage } from "../language";
+import "./settings.css";
 
-export type SettingsSection = "general" | "ai" | "data" | "about";
-type OperationState = "idle" | "saving" | "clearing";
-type RequestStatus = "idle" | "loading" | "success" | "error";
-
-type SettingsPageProps = {
-  service: SettingsService | null;
-  themeController: AppThemeController;
-  initialSection?: SettingsSection;
-  onApiKeyConfiguredChange?: (configured: boolean) => void;
-  onPreferencesSave?: (
-    candidate: AppPreferences,
-    previousAuthority: AppPreferences,
-  ) => Promise<AppPreferenceSaveOutcome>;
+type Binding =
+  | { kind: "modifierDoubleTap"; version: 2; modifier: "Alt"; side: "left" }
+  | { kind: "chord"; version: 2; accelerator: string };
+type Settings = {
+  binding: Binding;
+  shortcutError: string | null;
+  captureBinding: Binding;
+  captureError: string | null;
+  model: string;
+  keySource: "credential" | "environment" | "none";
 };
-
-const settingsSections: ReadonlyArray<readonly [SettingsSection, string]> = [
-  ["general", "通用"],
-  ["ai", "AI 服务"],
-  ["data", "数据"],
-  ["about", "关于"],
-];
-
-const usageRanges: ReadonlyArray<readonly [ModelUsageRange, string]> = [
-  ["today", "今天"],
-  ["last7Days", "近 7 天"],
-  ["last30Days", "近 30 天"],
-  ["all", "全部"],
-];
-
-const licenseMaterials = [
-  {
-    name: "Flexoki（内置主题配色）",
-    license: "MIT License",
-    text: flexokiLicense,
-  },
-  {
-    name: "Geist 与 Geist Mono",
-    license: "SIL Open Font License 1.1",
-    text: geistLicense,
-  },
-  {
-    name: "Newsreader",
-    license: "SIL Open Font License 1.1",
-    text: newsreaderLicense,
-  },
-  {
-    name: "Source Han Sans SC（思源黑体）",
-    license: "SIL Open Font License 1.1",
-    text: sourceHanSansLicense,
-  },
-  {
-    name: "Source Han Serif SC（思源宋体）",
-    license: "SIL Open Font License 1.1",
-    text: sourceHanSerifLicense,
-  },
-] as const;
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function formatByteSize(byteSize: number) {
-  if (byteSize >= 1024 * 1024) {
-    return `${(byteSize / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  if (byteSize >= 1024) {
-    return `${(byteSize / 1024).toFixed(1)} KB`;
-  }
-  return `${byteSize} B`;
-}
-
-function formatUsageNumber(value: number) {
-  return new Intl.NumberFormat("zh-CN").format(value);
-}
-
-function formatUsageDate(value: number | null) {
-  if (value === null) return "暂无记录";
-  const date = new Date(value);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
-    date.getDate(),
-  ).padStart(2, "0")}`;
-}
-
-function usageCategory(
-  summary: ModelUsageSummary,
-  category: ModelUsageCategory,
-) {
-  return summary.categories.find((item) => item.category === category)!;
-}
-
-function FolderIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M3 6.5h7l2 2h9v9.5H3z" />
-    </svg>
-  );
-}
-
-function ArrowIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m9 5 7 7-7 7" />
-    </svg>
-  );
-}
-
-function ChevronDownIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m6 9 6 6 6-6" />
-    </svg>
-  );
-}
-
-function GroupHeading({ title, meta }: { title: string; meta?: string }) {
-  return (
-    <div className="rr-settings-group-heading">
-      <h2>{title}</h2>
-      {meta ? <p>{meta}</p> : null}
-    </div>
-  );
-}
-
-function SettingsCopy({ label, help }: { label: string; help?: string }) {
-  return (
-    <div className="rr-settings-copy">
-      <span className="rr-settings-label">{label}</span>
-      {help ? <span className="rr-settings-help">{help}</span> : null}
-    </div>
-  );
-}
-
-type SettingsSelectOption = {
-  value: string;
-  label: string;
+// Local examples only. Changing a setting must never trigger a translation.
+const preview = {
+  "zh-Hans": {source:"make it", meaning:"成功到达", example:"We made it to the top.", translation:"我们成功登顶了。"},
+  en: {source:"成功到达", meaning:"make it", example:"我们成功登顶了。", translation:"We made it to the top."},
+  ja: {source:"成功到达", meaning:"たどり着く", example:"我们成功登顶了。", translation:"私たちは山頂にたどり着きました。"},
+  ko: {source:"成功到达", meaning:"무사히 도착하다", example:"我们成功登顶了。", translation:"우리는 정상에 무사히 도착했습니다."},
 };
+type Recording = { binding: Binding | null; error: string | null };
+type Action = "set_shortcut" | "save_api_key" | "clear_api_key";
 
-function SettingsSelect({
-  label,
-  value,
-  options,
-  disabled = false,
-  className,
-  onChange,
-  onPreview,
-  onPreviewCancel,
-}: {
-  label: string;
-  value: string;
-  options: readonly SettingsSelectOption[];
-  disabled?: boolean;
-  className?: string;
-  onChange: (value: string) => boolean | void;
-  onPreview?: (value: string) => void;
-  onPreviewCancel?: () => void;
-}) {
-  const selectId = useId();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const selectedIndex = Math.max(
-    0,
-    options.findIndex((option) => option.value === value),
-  );
-  const [activeIndex, setActiveIndex] = useState(selectedIndex);
-  const selectedOption = options[selectedIndex];
-  const activeOption = options[activeIndex] ?? selectedOption;
+export function Shortcut({ binding }: { binding: Binding }) {
+  if (binding.kind === "modifierDoubleTap") return <>双击 <kbd>左 Alt</kbd></>;
+  return <>{binding.accelerator.split("+").map(key =>
+    <kbd key={key}>{key === "Super" ? "Win" : key}</kbd>)}</>;
+}
 
-  useEffect(() => {
-    if (!open) return;
-
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
-        onPreviewCancel?.();
-        setOpen(false);
-      }
-    };
-    const handleDocumentKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onPreviewCancel?.();
-        setOpen(false);
-        buttonRef.current?.focus();
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleDocumentKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleDocumentKeyDown);
-    };
-  }, [onPreviewCancel, open]);
-
-  useEffect(() => {
-    if (!open) {
-      setActiveIndex(selectedIndex);
-    }
-  }, [open, selectedIndex]);
-
-  useEffect(() => {
-    if (!open) return;
-    document
-      .getElementById(`${selectId}-option-${activeIndex}`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex, open, selectId]);
-
-  const setActiveOption = (index: number) => {
-    const option = options[index];
-    if (!option) return;
-    setActiveIndex(index);
-    // 仅在主题下拉传入 onPreview 时临时应用配色；真正保存仍由 onChange 完成。
-    if (index !== activeIndex) onPreview?.(option.value);
-  };
-
-  const closeMenu = (restorePreview = true) => {
-    if (restorePreview) onPreviewCancel?.();
-    setOpen(false);
-  };
-
-  const chooseOption = (index: number) => {
-    const option = options[index];
-    if (!option) return;
-    const committed = onChange(option.value);
-    if (committed === false) onPreviewCancel?.();
-    setOpen(false);
-    buttonRef.current?.focus();
-  };
-
-  const openMenu = () => {
-    if (disabled || options.length === 0) return;
-    setActiveIndex(selectedIndex);
-    setOpen(true);
-  };
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (disabled || options.length === 0) return;
-
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      if (!open) {
-        openMenu();
-        const delta = event.key === "ArrowDown" ? 1 : -1;
-        setActiveOption(
-          Math.min(Math.max(selectedIndex + delta, 0), options.length - 1),
-        );
-        return;
-      }
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      setActiveOption(
-        Math.min(Math.max(activeIndex + delta, 0), options.length - 1),
-      );
-      return;
-    }
-
-    if (event.key === "Home" || event.key === "End") {
-      event.preventDefault();
-      if (!open) openMenu();
-      setActiveOption(event.key === "Home" ? 0 : options.length - 1);
-      return;
-    }
-
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      if (open) {
-        chooseOption(activeIndex);
-      } else {
-        openMenu();
-      }
-    }
-  };
-
+function TitleBar() {
   return (
-    <div
-      ref={rootRef}
-      className={`rr-settings-select-shell${open ? " is-open" : ""}${
-        className ? ` ${className}` : ""
-      }`}
-    >
-      <button
-        ref={buttonRef}
-        className="rr-settings-select"
-        type="button"
-        role="combobox"
-        aria-label={label}
-        aria-controls={`${selectId}-listbox`}
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        aria-activedescendant={
-          open ? `${selectId}-option-${activeIndex}` : undefined
-        }
-        disabled={disabled}
-        onClick={() => (open ? closeMenu() : openMenu())}
-        onKeyDown={handleKeyDown}
-        title={activeOption?.label ?? value}
-      >
-        <span className="rr-settings-select-value">
-          {(open ? activeOption : selectedOption)?.label ?? value}
-        </span>
-        <ChevronDownIcon />
+    <header className="titlebar">
+      <div onMouseDown={event => {
+        if (event.button === 0) void getCurrentWindow().startDragging().catch(console.error);
+      }}>设置</div>
+      <button aria-label="最小化" onClick={() => void getCurrentWindow().minimize().catch(console.error)}>
+        <Icon name="minus" />
       </button>
-      {open ? (
-        <div
-          id={`${selectId}-listbox`}
-          className="rr-settings-select-menu"
-          role="listbox"
-          aria-label={label}
-        >
-          {options.map((option, index) => (
-            <button
-              id={`${selectId}-option-${index}`}
-              className={`rr-settings-select-option${
-                index === activeIndex ? " is-active" : ""
-              }${option.value === value ? " is-selected" : ""}`}
-              key={option.value}
-              type="button"
-              role="option"
-              aria-selected={option.value === value}
-              onMouseEnter={() => setActiveOption(index)}
-              onClick={() => chooseOption(index)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
+      <button aria-label="关闭设置" onClick={() => void getCurrentWindow().close().catch(console.error)}>
+        <Icon name="close" />
+      </button>
+    </header>
   );
 }
 
-function ShortcutRow({
-  name,
-  value,
-  recording,
-  disabled,
-  isDefault,
-  onRecord,
-  onRestore,
-}: {
-  name: string;
-  value: ShortcutBinding;
-  recording: boolean;
-  disabled: boolean;
-  isDefault: boolean;
-  onRecord: () => void;
-  onRestore: () => void;
-}) {
-  const recordButtonRef = useRef<HTMLButtonElement>(null);
+export default function SettingsPage() {
+  const [theme, saveTheme] = useTheme();
+  const [language, saveLanguage] = useTargetLanguage();
+  const target = language === "auto" ? "zh-Hans" : language;
+  const sample = preview[target];
+  const [settings, setSettings] = useState<Settings>();
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState<Action>();
+  const [recording, setRecording] = useState(false);
+  const captureKey = useRef(false);
+  const [motion, setMotion] = useMotion();
+  const [direct, setDirect] = useState(directCaptureEnabled);
+  useEffect(() => {
+    const sync = () => setDirect(directCaptureEnabled());
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  const [expanded, setExpanded] = useState(false);
+  const [keyMode, setKeyMode] = useState<"saved" | "edit" | "remove">("saved");
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+  const configured = settings && settings.keySource !== "none";
+  const fromEnvironment = settings?.keySource === "environment";
 
-  useLayoutEffect(() => {
-    if (recording) {
-      recordButtonRef.current?.focus({ preventScroll: true });
+  const refresh = useCallback(async () => {
+    setSettings(await invoke<Settings>("get_settings"));
+  }, []);
+
+  function resetFeedback() {
+    setError("");
+    setStatus("");
+  }
+
+  function chooseTheme(next: Theme) {
+    resetFeedback();
+    try {
+      saveTheme(next);
+    } catch {
+      setError("无法保存外观，请检查应用的本地存储。");
     }
+  }
+
+  const change = useCallback(async (command: Action, args: Record<string, unknown>, message: string) => {
+    setBusy(command);
+    resetFeedback();
+    try {
+      await invoke(command, args);
+      if (command !== "set_shortcut") {
+        setKey("");
+        setKeyMode("saved");
+      }
+      await refresh();
+      setStatus(message);
+    } catch (e) {
+      setError(String(e));
+      await refresh().catch(() => {});
+    } finally {
+      setBusy(undefined);
+    }
+  }, [refresh]);
+
+  useEffect(() => {
+    void refresh().catch(e => setError(String(e)));
+    const off = getCurrentWindow().listen<Recording>("readray://shortcut-recorded", ({ payload }) => {
+      setRecording(false);
+      if (payload.error) setError(payload.error);
+      if (payload.binding) void change("set_shortcut", { binding: payload.binding, capture: captureKey.current }, "新快捷键已生效");
+    });
+    return () => { void off.then(unlisten => unlisten()); };
+  }, [change, refresh]);
+
+  useEffect(() => {
+    if (!recording) return;
+    function capture(e: KeyboardEvent) {
+      e.preventDefault();
+      void invoke("submit_shortcut_recording_key_event", {
+        code: e.code, keyDown: e.type === "keydown",
+      }).catch(e => setError(String(e)));
+    }
+    window.addEventListener("keydown", capture, true);
+    window.addEventListener("keyup", capture, true);
+    return () => {
+      window.removeEventListener("keydown", capture, true);
+      window.removeEventListener("keyup", capture, true);
+    };
   }, [recording]);
 
+  async function record(capture: boolean) {
+    resetFeedback();
+    if (keyMode === "remove") setKeyMode("saved");
+    try {
+      if (recording) {
+        await invoke("cancel_shortcut_recording");
+        setRecording(false);
+      } else {
+        captureKey.current = capture;
+        setRecording(true);
+        await invoke("begin_shortcut_recording");
+      }
+    } catch (e) {
+      setRecording(false);
+      setError(String(e));
+    }
+  }
+
+  function cancelKeyChange() {
+    setKeyMode("saved");
+    setKey("");
+    resetFeedback();
+  }
+
+  const disabled = Boolean(busy) || recording;
   return (
-    <div className="rr-settings-shortcut-row">
-      <div className="rr-settings-shortcut-name">{name}</div>
-      <div className="rr-settings-shortcut-actions">
-        <div
-          className="rr-settings-shortcut-value"
-          aria-label={shortcutBindingParts(value).join(" ")}
-        >
-          {shortcutBindingParts(value).map((part) => <kbd key={part}>{part}</kbd>)}
-        </div>
-        <button
-          ref={recordButtonRef}
-          className="rr-settings-button"
-          type="button"
-          disabled={disabled}
-          aria-pressed={recording}
-          onClick={() => {
-            if (!recording) onRecord();
-          }}
-        >
-          {recording ? "请按快捷键…" : "录制新快捷键"}
-        </button>
-        <button
-          className="rr-settings-restore"
-          type="button"
-          disabled={disabled || recording || isDefault}
-          title={isDefault ? "当前已是默认值" : "恢复默认快捷键"}
-          onClick={onRestore}
-        >
-          恢复默认
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function SettingsLoading() {
-  return (
-    <div className="rr-settings-loading" aria-label="正在加载设置">
-      <div className="rr-settings-loading-rail">
-        <span className="rr-settings-skeleton is-short" />
-        <span className="rr-settings-skeleton is-mid" />
-        <span className="rr-settings-skeleton is-mid" />
-        <span className="rr-settings-skeleton is-short" />
-      </div>
-      <div className="rr-settings-loading-content">
-        <span className="rr-settings-skeleton is-title" />
-        <span className="rr-settings-skeleton is-wide" />
-        <span className="rr-settings-skeleton is-mid" />
-        <span className="rr-settings-skeleton is-wide is-spaced" />
-        <span className="rr-settings-skeleton is-wide" />
-        <span className="rr-settings-skeleton is-mid" />
-      </div>
-    </div>
-  );
-}
-
-function SettingsUpdateRow() {
-  const updateState = useAppUpdateState();
-
-  // 失败提示只保留在当前浏览期间：离开“关于”或设置页即回落 idle。
-  useEffect(() => {
-    return () => appUpdateService.dismissTransientFailure();
-  }, []);
-
-  let statusPill: ReactNode = null;
-  let action: (() => void) | undefined;
-  let actionLabel: string | undefined;
-  let actionDisabled = false;
-  let actionPrimary = false;
-  let detail: string | undefined;
-
-  switch (updateState.status) {
-    case "idle":
-      action = () => void appUpdateService.checkForUpdates("manual");
-      actionLabel = "检查更新";
-      break;
-    case "checking":
-      actionLabel = "正在检查…";
-      actionDisabled = true;
-      break;
-    case "upToDate":
-      statusPill = (
-        <span className="rr-settings-pill is-success">已是最新</span>
-      );
-      action = () => void appUpdateService.checkForUpdates("manual");
-      actionLabel = "重新检查";
-      break;
-    case "available":
-      statusPill = (
-        <span className="rr-settings-pill is-warn">
-          新版本 {updateState.version}
-        </span>
-      );
-      detail = updateState.notes ?? undefined;
-      action = () => void appUpdateService.applyUpdate();
-      actionLabel = "立即更新";
-      actionPrimary = true;
-      break;
-    case "downloading": {
-      const total = updateState.progress?.total;
-      const received = updateState.progress?.received ?? 0;
-      const percent =
-        typeof total === "number" && total > 0
-          ? Math.min(100, Math.floor((received / total) * 100))
-          : null;
-      statusPill = (
-        <span className="rr-settings-pill is-warn">
-          正在下载{percent === null ? "…" : ` ${percent}%`}
-        </span>
-      );
-      actionLabel = "正在下载…";
-      actionDisabled = true;
-      break;
-    }
-    case "installing":
-      statusPill = (
-        <span className="rr-settings-pill is-warn">
-          {updateState.phase === "flushing"
-            ? "正在保存并准备安装…"
-            : "正在安装，应用即将重启"}
-        </span>
-      );
-      break;
-    case "failed":
-      statusPill = (
-        <span className="rr-settings-pill is-danger">
-          {updateState.retry === "apply" ? "更新失败" : "检查失败"}
-        </span>
-      );
-      detail = updateState.message;
-      action = () => void appUpdateService.retry();
-      actionLabel = updateState.retry === "apply" ? "重试更新" : "重试检查";
-      break;
-  }
-
-  return (
-    <div className="rr-settings-update-row">
-      <div className="rr-settings-update-info">
-        <div className="rr-settings-update-head">
-          <strong>更新</strong>
-          {statusPill}
-        </div>
-        {detail ? <p className="rr-settings-update-detail">{detail}</p> : null}
-      </div>
-      {actionLabel ? (
-        <button
-          className={`rr-settings-button${
-            actionPrimary ? " is-primary" : ""
-          }`}
-          type="button"
-          disabled={actionDisabled}
-          onClick={action}
-        >
-          {actionLabel}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-function SettingsPage({
-  service,
-  themeController,
-  initialSection = "general",
-  onApiKeyConfiguredChange,
-  onPreferencesSave,
-}: SettingsPageProps) {
-  const [activeSection, setActiveSection] =
-    useState<SettingsSection>(initialSection);
-  const [snapshot, setSnapshot] = useState<SettingsSnapshot>();
-  const [loadStatus, setLoadStatus] = useState<"loading" | "ready" | "error">(
-    "loading",
-  );
-  const [loadError, setLoadError] = useState<string>();
-  const [retryToken, setRetryToken] = useState(0);
-  const [editingKey, setEditingKey] = useState(false);
-  const [keyDraft, setKeyDraft] = useState("");
-  const [operation, setOperation] = useState<OperationState>("idle");
-  const [operationMessage, setOperationMessage] = useState<string>();
-  const [operationError, setOperationError] = useState<string>();
-  const [confirmingClear, setConfirmingClear] = useState(false);
-  const [showingLicenses, setShowingLicenses] = useState(false);
-  const [balanceState, setBalanceState] = useState<
-    BalanceRefreshState<DeepSeekBalance>
-  >({ status: "idle" });
-  const [documentVisible, setDocumentVisible] = useState(
-    () => typeof document === "undefined" || document.visibilityState === "visible",
-  );
-  const [usageRange, setUsageRange] = useState<ModelUsageRange>("today");
-  const [usageStatus, setUsageStatus] = useState<RequestStatus>("idle");
-  const [usageSummary, setUsageSummary] = useState<ModelUsageSummary>();
-  const [usageError, setUsageError] = useState<string>();
-  const [usageRetryToken, setUsageRetryToken] = useState(0);
-  const [directoryStatus, setDirectoryStatus] = useState<RequestStatus>("idle");
-  const [directoryMessage, setDirectoryMessage] = useState<string>();
-  const [backupStatus, setBackupStatus] = useState<RequestStatus>("idle");
-  const [backupResult, setBackupResult] = useState<DatabaseBackupResult>();
-  const [backupMessage, setBackupMessage] = useState<string>();
-  const [preferenceStatus, setPreferenceStatus] = useState<RequestStatus>("idle");
-  const [preferenceMessage, setPreferenceMessage] = useState<string>();
-  const [failedPreferences, setFailedPreferences] = useState<AppPreferences>();
-  const [recordingShortcut, setRecordingShortcut] = useState<
-    "quickQueryBinding" | "selectionExplanationBinding"
-  >();
-  const [shortcutRecordingReady, setShortcutRecordingReady] = useState(false);
-  const [shortcutError, setShortcutError] = useState<string>();
-  const [autostartStatus, setAutostartStatus] = useState<RequestStatus>("idle");
-  const [autostartMessage, setAutostartMessage] = useState<string>();
-  const [themeStatus, setThemeStatus] = useState<RequestStatus>("idle");
-  const [themeMessage, setThemeMessage] = useState<string>();
-  const [themeRetry, setThemeRetry] = useState<ThemeMutationRetry>();
-  const [themePreview, setThemePreview] = useState<{
-    themeId: string;
-    mode: ThemeMode;
-  }>();
-  const mountedRef = useRef(false);
-  const operationKeyRef = useRef(0);
-  const balanceControllerRef = useRef<{
-    service: SettingsService;
-    controller: BalanceRefreshController<DeepSeekBalance>;
-  } | null>(null);
-  const balanceCleanupGenerationRef = useRef(0);
-  const usageKeyRef = useRef(0);
-  const directoryKeyRef = useRef(0);
-  const backupKeyRef = useRef(0);
-  const preferenceKeyRef = useRef(0);
-  const shortcutRecordingStartRef = useRef(false);
-  const autostartKeyRef = useRef(0);
-  const themeKeyRef = useRef(0);
-  const snapshotRef = useRef<SettingsSnapshot | undefined>(undefined);
-  const savePreferencesRef = useRef<
-    ((next: AppPreferences) => Promise<void>) | undefined
-  >(undefined);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  savePreferencesRef.current = savePreferences;
-  function trackSettingsOperation<T>(label: string, start: () => Promise<T>) {
-    return desktopSaveCoordinator.runMutation(label, start);
-  }
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      operationKeyRef.current += 1;
-      usageKeyRef.current += 1;
-      directoryKeyRef.current += 1;
-      backupKeyRef.current += 1;
-      preferenceKeyRef.current += 1;
-      autostartKeyRef.current += 1;
-      themeKeyRef.current += 1;
-    };
-  }, []);
-
-  useEffect(() => {
-    snapshotRef.current = snapshot;
-  }, [snapshot]);
-
-  useEffect(() => {
-    setShortcutRecordingReady(false);
-    if (!service) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void service.listenShortcutRecording((result) => {
-      if (disposed) return;
-      const field = result.action === "quickQuery"
-        ? "quickQueryBinding"
-        : "selectionExplanationBinding";
-      if (result.cancelled) {
-        setRecordingShortcut(undefined);
-        setShortcutError(undefined);
-        return;
-      }
-      if (result.error || !result.binding) {
-        setRecordingShortcut(undefined);
-        setShortcutError(result.error ?? "没有录制到有效的全局快捷键。");
-        return;
-      }
-      let binding: ShortcutBinding;
-      try {
-        binding = validateShortcutBinding(
-          result.binding,
-          result.action === "quickQuery" ? "快速查询" : "选区解释",
-        );
-      } catch (error) {
-        setRecordingShortcut(undefined);
-        setShortcutError(errorMessage(error));
-        return;
-      }
-      const currentSnapshot = snapshotRef.current;
-      const other = field === "quickQueryBinding"
-        ? currentSnapshot?.preferences.selectionExplanationBinding
-        : currentSnapshot?.preferences.quickQueryBinding;
-      if (
-        other &&
-        shortcutBindingIdentity(other) === shortcutBindingIdentity(binding)
-      ) {
-        setRecordingShortcut(undefined);
-        setShortcutError("快速查询和选区解释不能使用同一个快捷键。");
-        return;
-      }
-      setShortcutError(undefined);
-      setRecordingShortcut(undefined);
-      if (currentSnapshot) {
-        void savePreferencesRef.current?.({
-          ...currentSnapshot.preferences,
-          [field]: binding,
-        });
-      }
-    }).then((cleanup) => {
-      if (disposed) cleanup();
-      else {
-        unlisten = cleanup;
-        setShortcutRecordingReady(true);
-      }
-    }).catch((error) => {
-      if (!disposed) setShortcutError(errorMessage(error));
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-      void service.cancelShortcutRecording();
-    };
-  }, [service]);
-
-  useLayoutEffect(() => {
-    if (!service || !recordingShortcut) return;
-    const currentService = service;
-    let disposed = false;
-    let submission = Promise.resolve();
-
-    function submit(event: globalThis.KeyboardEvent, keyDown: boolean) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      const code = event.code;
-      submission = submission
-        .then(() => currentService.submitShortcutRecordingKeyEvent(code, keyDown))
-        .catch((error) => {
-          if (disposed) return;
-          setRecordingShortcut(undefined);
-          setShortcutError(`录制失败：${errorMessage(error)}`);
-          void currentService.cancelShortcutRecording();
-        });
-    }
-
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => submit(event, true);
-    const handleKeyUp = (event: globalThis.KeyboardEvent) => submit(event, false);
-    window.addEventListener("keydown", handleKeyDown, true);
-    window.addEventListener("keyup", handleKeyUp, true);
-    return () => {
-      disposed = true;
-      window.removeEventListener("keydown", handleKeyDown, true);
-      window.removeEventListener("keyup", handleKeyUp, true);
-    };
-  }, [recordingShortcut, service]);
-
-  useEffect(() => {
-    if (!service) return;
-    const currentService = service;
-    let disposed = false;
-    async function refreshAutostart() {
-      if (document.visibilityState !== "visible") return;
-      const requestKey = autostartKeyRef.current + 1;
-      autostartKeyRef.current = requestKey;
-      try {
-        const enabled = await currentService.loadAutostartEnabled();
-        if (
-          disposed ||
-          !isSettingsOperationCurrent(
-            mountedRef.current,
-            requestKey,
-            autostartKeyRef.current,
-          )
-        ) return;
-        setSnapshot((current) => current ? { ...current, autostartEnabled: enabled } : current);
-        setAutostartStatus("idle");
-        setAutostartMessage(undefined);
-      } catch (error) {
-        if (!disposed) {
-          setAutostartStatus("error");
-          setAutostartMessage(`读取失败：${errorMessage(error)}`);
-        }
-      }
-    }
-    window.addEventListener("focus", refreshAutostart);
-    document.addEventListener("visibilitychange", refreshAutostart);
-    return () => {
-      disposed = true;
-      window.removeEventListener("focus", refreshAutostart);
-      document.removeEventListener("visibilitychange", refreshAutostart);
-    };
-  }, [service]);
-
-  useEffect(() => {
-    function syncDocumentVisibility() {
-      setDocumentVisible(document.visibilityState === "visible");
-    }
-
-    syncDocumentVisibility();
-    document.addEventListener("visibilitychange", syncDocumentVisibility);
-    return () => {
-      document.removeEventListener("visibilitychange", syncDocumentVisibility);
-    };
-  }, []);
-
-  useEffect(() => {
-    const setupGeneration = balanceCleanupGenerationRef.current + 1;
-    balanceCleanupGenerationRef.current = setupGeneration;
-
-    if (!service) return;
-    if (balanceControllerRef.current?.service !== service) {
-      balanceControllerRef.current?.controller.dispose();
-      balanceControllerRef.current = {
-        service,
-        controller: new BalanceRefreshController(
-          () => service.loadBalance(),
-          (event) => {
-            if (!mountedRef.current) return;
-            setBalanceState((state) => reduceBalanceRefreshState(state, event));
-          },
-        ),
-      };
-    }
-
-    const entry = balanceControllerRef.current;
-    return () => {
-      const cleanupGeneration = balanceCleanupGenerationRef.current + 1;
-      balanceCleanupGenerationRef.current = cleanupGeneration;
-      queueMicrotask(() => {
-        if (
-          balanceCleanupGenerationRef.current === cleanupGeneration &&
-          balanceControllerRef.current === entry
-        ) {
-          entry.controller.dispose();
-          balanceControllerRef.current = null;
-        }
-      });
-    };
-  }, [service]);
-
-  useEffect(() => {
-    balanceControllerRef.current?.controller.updateContext({
-      active: activeSection === "ai",
-      visible: documentVisible,
-      apiKeyConfigured: snapshot?.apiKeyConfigured === true,
-    });
-  }, [activeSection, documentVisible, service, snapshot?.apiKeyConfigured]);
-
-  useEffect(() => {
-    let ignore = false;
-    if (!service) {
-      setLoadStatus("loading");
-      return () => {
-        ignore = true;
-      };
-    }
-
-    setLoadStatus("loading");
-    setLoadError(undefined);
-    void service.loadSettings().then(
-      (nextSnapshot) => {
-        if (ignore) return;
-        setSnapshot(nextSnapshot);
-        onApiKeyConfiguredChange?.(nextSnapshot.apiKeyConfigured);
-        setShortcutError(nextSnapshot.shortcutRegistrationError ?? undefined);
-        setEditingKey(!nextSnapshot.apiKeyConfigured);
-        setLoadStatus("ready");
-      },
-      (error) => {
-        if (ignore) return;
-        setLoadError(errorMessage(error));
-        setLoadStatus("error");
-      },
-    );
-    return () => {
-      ignore = true;
-    };
-  }, [onApiKeyConfiguredChange, retryToken, service]);
-
-  useEffect(() => {
-    if (!service) {
-      setUsageStatus("idle");
-      return;
-    }
-    const requestKey = usageKeyRef.current + 1;
-    usageKeyRef.current = requestKey;
-    setUsageStatus("loading");
-    setUsageSummary(undefined);
-    setUsageError(undefined);
-    void service.loadUsage(usageRange).then(
-      (summary) => {
-        if (
-          !isSettingsOperationCurrent(
-            mountedRef.current,
-            requestKey,
-            usageKeyRef.current,
-          )
-        ) {
-          return;
-        }
-        setUsageSummary(summary);
-        setUsageStatus("success");
-      },
-      (error) => {
-        if (
-          !isSettingsOperationCurrent(
-            mountedRef.current,
-            requestKey,
-            usageKeyRef.current,
-          )
-        ) {
-          return;
-        }
-        setUsageStatus("error");
-        setUsageError(errorMessage(error));
-      },
-    );
-  }, [service, usageRange, usageRetryToken]);
-
-  useEffect(() => {
-    if (!confirmingClear) return;
-    function handleEscape(event: KeyboardEvent) {
-      if (event.key === "Escape" && operation !== "clearing") {
-        setConfirmingClear(false);
-        setOperationError(undefined);
-      }
-    }
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [confirmingClear, operation]);
-
-  useEffect(() => {
-    if (!showingLicenses) return;
-    function handleEscape(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setShowingLicenses(false);
-      }
-    }
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [showingLicenses]);
-
-  function selectSection(section: SettingsSection) {
-    setActiveSection(section);
-    scrollRef.current?.scrollTo({ top: 0 });
-  }
-
-  async function saveApiKey(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!service || operation !== "idle") return;
-
-    const validationError = validateApiKeyDraft(keyDraft);
-    if (validationError) {
-      setOperationMessage(undefined);
-      setOperationError(validationError);
-      return;
-    }
-
-    const operationKey = operationKeyRef.current + 1;
-    operationKeyRef.current = operationKey;
-    setOperation("saving");
-    setOperationMessage(undefined);
-    setOperationError(undefined);
-    try {
-      const nextSnapshot = await trackSettingsOperation(
-        "API Key 操作",
-        () => service.validateAndSaveApiKey(keyDraft),
-      );
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          operationKey,
-          operationKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      setSnapshot(nextSnapshot);
-      onApiKeyConfiguredChange?.(nextSnapshot.apiKeyConfigured);
-      setKeyDraft("");
-      setEditingKey(false);
-      balanceControllerRef.current?.controller.replaceCredential({
-        active: activeSection === "ai",
-        visible: documentVisible,
-        apiKeyConfigured: nextSnapshot.apiKeyConfigured,
-      });
-      setOperation("idle");
-      setOperationMessage("验证成功，API Key 已安全保存。");
-    } catch (error) {
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          operationKey,
-          operationKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      setOperation("idle");
-      setOperationError(`验证或保存失败：${errorMessage(error)}`);
-    }
-  }
-
-  async function clearApiKey() {
-    if (!service || operation !== "idle") return;
-    const operationKey = operationKeyRef.current + 1;
-    operationKeyRef.current = operationKey;
-    setOperation("clearing");
-    setOperationMessage(undefined);
-    setOperationError(undefined);
-    try {
-      const nextSnapshot = await trackSettingsOperation(
-        "API Key 操作",
-        () => service.clearApiKey(),
-      );
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          operationKey,
-          operationKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      setSnapshot(nextSnapshot);
-      onApiKeyConfiguredChange?.(nextSnapshot.apiKeyConfigured);
-      setKeyDraft("");
-      setEditingKey(true);
-      balanceControllerRef.current?.controller.replaceCredential({
-        active: activeSection === "ai",
-        visible: documentVisible,
-        apiKeyConfigured: nextSnapshot.apiKeyConfigured,
-      });
-      setConfirmingClear(false);
-      setOperation("idle");
-      setOperationMessage("API Key 已清除，AI 功能现已停用。");
-    } catch (error) {
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          operationKey,
-          operationKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      setOperation("idle");
-      setOperationError(`清除失败：${errorMessage(error)}`);
-    }
-  }
-
-  function refreshBalance() {
-    balanceControllerRef.current?.controller.refreshNow();
-  }
-
-  async function openDataDirectory() {
-    if (!service || directoryStatus === "loading") return;
-    const requestKey = directoryKeyRef.current + 1;
-    directoryKeyRef.current = requestKey;
-    setDirectoryStatus("loading");
-    setDirectoryMessage(undefined);
-    try {
-      await service.openDataDirectory();
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          directoryKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      setDirectoryStatus("success");
-      setDirectoryMessage("已交给 Windows 打开数据目录。");
-    } catch (error) {
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          directoryKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      setDirectoryStatus("error");
-      setDirectoryMessage(`打开失败：${errorMessage(error)}`);
-    }
-  }
-
-  async function createDatabaseBackup() {
-    if (!service || backupStatus === "loading") return;
-    const requestKey = backupKeyRef.current + 1;
-    backupKeyRef.current = requestKey;
-    setBackupStatus("loading");
-    setBackupResult(undefined);
-    setBackupMessage(undefined);
-    try {
-      const result = await service.createDatabaseBackup(suggestedBackupFileName());
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          backupKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      if (!result) {
-        setBackupStatus("idle");
-        return;
-      }
-      setBackupResult(result);
-      setBackupStatus("success");
-      setBackupMessage(`备份完成：${result.fileName}（${formatByteSize(result.byteSize)}）`);
-    } catch (error) {
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          backupKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      setBackupStatus("error");
-      setBackupMessage(`备份失败：${errorMessage(error)}`);
-    }
-  }
-
-  function selectUsageRange(nextRange: ModelUsageRange) {
-    if (nextRange === usageRange) {
-      setUsageRetryToken((token) => token + 1);
-      return;
-    }
-    setUsageRange(nextRange);
-  }
-
-  async function savePreferences(next: AppPreferences) {
-    if (
-      !service ||
-      !onPreferencesSave ||
-      !snapshot ||
-      preferenceStatus === "loading"
-    ) {
-      return;
-    }
-    const previous = snapshot.preferences;
-    const shortcutsChanged =
-      shortcutBindingIdentity(next.quickQueryBinding) !==
-        shortcutBindingIdentity(previous.quickQueryBinding) ||
-      shortcutBindingIdentity(next.selectionExplanationBinding) !==
-        shortcutBindingIdentity(previous.selectionExplanationBinding);
-    if (!desktopSaveCoordinator.recordMutation()) return;
-    const requestKey = preferenceKeyRef.current + 1;
-    preferenceKeyRef.current = requestKey;
-    setPreferenceStatus("loading");
-    setPreferenceMessage(undefined);
-    setFailedPreferences(undefined);
-    setSnapshot((current) => (current ? { ...current, preferences: next } : current));
-
-    try {
-      const outcome = await onPreferencesSave(next, previous);
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          preferenceKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      if (outcome.status === "superseded") {
-        setPreferenceStatus("idle");
-        return;
-      }
-      if (outcome.status === "failed") {
-        setSnapshot((current) =>
-          current ? { ...current, preferences: outcome.preferences } : current,
-        );
-        setFailedPreferences(outcome.retryPreferences);
-        setPreferenceStatus("error");
-        setPreferenceMessage(outcome.message);
-        if (shortcutsChanged) {
-          setShortcutError(outcome.message);
-        }
-        return;
-      }
-      setSnapshot((current) =>
-        current ? { ...current, preferences: outcome.preferences } : current,
-      );
-      if (shortcutsChanged) {
-        try {
-          const refreshed = await service.loadSettings();
-          if (
-            !isSettingsOperationCurrent(
-              mountedRef.current,
-              requestKey,
-              preferenceKeyRef.current,
-            )
-          ) {
-            return;
-          }
-          setSnapshot((current) => current ? {
-            ...current,
-            preferences: outcome.preferences,
-            shortcutRegistrationError: refreshed.shortcutRegistrationError,
-          } : current);
-          setShortcutError(refreshed.shortcutRegistrationError ?? undefined);
-        } catch (error) {
-          if (
-            isSettingsOperationCurrent(
-              mountedRef.current,
-              requestKey,
-              preferenceKeyRef.current,
-            )
-          ) {
-            setShortcutError(`快捷键已保存，但无法读取剩余注册状态：${errorMessage(error)}`);
-          }
-        }
-      }
-      setPreferenceStatus("idle");
-      setPreferenceMessage(undefined);
-    } catch (error) {
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          preferenceKeyRef.current,
-        )
-      ) {
-        return;
-      }
-      setFailedPreferences({ ...next, revision: previous.revision });
-      setPreferenceStatus("error");
-      setPreferenceMessage(
-        `保存失败：${errorMessage(error)}`,
-      );
-      if (shortcutsChanged) {
-        setShortcutError(`快捷键保存失败：${errorMessage(error)}`);
-      }
-    } finally {
-      if (
-        isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          preferenceKeyRef.current,
-        )
-      ) {
-        setPreferenceStatus((current) =>
-          current === "loading" ? "error" : current,
-        );
-      }
-    }
-  }
-
-  function patchPreferences(patch: Partial<AppPreferences>) {
-    if (!snapshot) return;
-    void savePreferences({ ...snapshot.preferences, ...patch });
-  }
-
-  async function startShortcutRecording(
-    field: "quickQueryBinding" | "selectionExplanationBinding",
-  ) {
-    if (
-      !service ||
-      !shortcutRecordingReady ||
-      shortcutRecordingStartRef.current ||
-      preferenceStatus === "loading"
-    ) return;
-    shortcutRecordingStartRef.current = true;
-    setShortcutError(undefined);
-    try {
-      await service.beginShortcutRecording(
-        field === "quickQueryBinding" ? "quickQuery" : "selectionExplanation",
-      );
-      if (!mountedRef.current) {
-        await service.cancelShortcutRecording();
-        return;
-      }
-      setRecordingShortcut(field);
-    } catch (error) {
-      setRecordingShortcut(undefined);
-      setShortcutError(errorMessage(error));
-    } finally {
-      shortcutRecordingStartRef.current = false;
-    }
-  }
-
-  async function toggleAutostart() {
-    if (!service || !snapshot || autostartStatus === "loading") return;
-    const requested = !snapshot.autostartEnabled;
-    const requestKey = autostartKeyRef.current + 1;
-    autostartKeyRef.current = requestKey;
-    setAutostartStatus("loading");
-    setAutostartMessage(undefined);
-    try {
-      const enabled = await trackSettingsOperation(
-        "开机启动操作",
-        () => service.setAutostartEnabled(requested),
-      );
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          autostartKeyRef.current,
-        )
-      ) return;
-      setSnapshot((current) => current ? { ...current, autostartEnabled: enabled } : current);
-      setAutostartStatus("idle");
-      setAutostartMessage(undefined);
-    } catch (error) {
-      if (
-        !isSettingsOperationCurrent(
-          mountedRef.current,
-          requestKey,
-          autostartKeyRef.current,
-        )
-      ) return;
-      let detail = errorMessage(error);
-      try {
-        const authoritative = await service.loadAutostartEnabled();
-        if (
-          !isSettingsOperationCurrent(
-            mountedRef.current,
-            requestKey,
-            autostartKeyRef.current,
-          )
-        ) return;
-        setSnapshot((current) => current ? { ...current, autostartEnabled: authoritative } : current);
-      } catch (readError) {
-        detail += `；重新读取失败：${errorMessage(readError)}`;
-      }
-      setAutostartStatus("error");
-      setAutostartMessage(`开机启动修改失败：${detail}`);
-    }
-  }
-
-  async function runThemeMutation(
-    label: string,
-    retry: ThemeMutationRetry,
-    start: () => Promise<ThemeMutationOutcome>,
-    successMessage: (outcome: Extract<ThemeMutationOutcome, { status: "saved" }>) => string,
-  ) {
-    if (themeStatus === "loading") return;
-    const requestKey = themeKeyRef.current + 1;
-    themeKeyRef.current = requestKey;
-    setThemeStatus("loading");
-    setThemeMessage(undefined);
-    setThemeRetry(undefined);
-    try {
-      const outcome = await trackSettingsOperation(label, start);
-      if (!isSettingsOperationCurrent(mountedRef.current, requestKey, themeKeyRef.current)) {
-        return;
-      }
-      switch (outcome.status) {
-        case "saved":
-          setThemeStatus("success");
-          setThemeMessage(successMessage(outcome));
-          break;
-        case "failed":
-          setThemeStatus("error");
-          setThemeMessage(outcome.message);
-          setThemeRetry(outcome.retry);
-          break;
-        case "conflict":
-          setThemeStatus("error");
-          setThemeMessage(outcome.message);
-          break;
-        case "cancelled":
-          setThemeStatus("idle");
-          break;
-        case "superseded":
-          setThemeStatus("idle");
-          break;
-      }
-    } catch (error) {
-      if (!isSettingsOperationCurrent(mountedRef.current, requestKey, themeKeyRef.current)) {
-        return;
-      }
-      setThemeStatus("error");
-      setThemeMessage(`${label}失败：${errorMessage(error)}`);
-      setThemeRetry(retry);
-    } finally {
-      if (!isSettingsOperationCurrent(mountedRef.current, requestKey, themeKeyRef.current)) {
-        return;
-      }
-      setThemeStatus((current) => current === "loading" ? "error" : current);
-    }
-  }
-
-  function resolveThemeMode(themeId: string, mode?: ThemeMode) {
-    const theme = themeController.snapshot.themes.find(
-      (candidate) => candidate.manifest.id === themeId,
-    );
-    if (!theme) return undefined;
-    return mode ?? (
-      theme.manifest.modes.includes(themeController.snapshot.currentMode)
-        ? themeController.snapshot.currentMode
-        : theme.manifest.modes[0]
-    );
-  }
-
-  function selectTheme(themeId: string, mode?: ThemeMode): boolean {
-    const theme = themeController.snapshot.themes.find(
-      (candidate) => candidate.manifest.id === themeId,
-    );
-    const selectedMode = resolveThemeMode(themeId, mode);
-    if (!theme || !selectedMode) return false;
-    if (
-      themeId === themeController.snapshot.currentThemeId &&
-      selectedMode === themeController.snapshot.currentMode
-    ) {
-      restoreThemePreview();
-      return false;
-    }
-    setThemePreview(undefined);
-    void runThemeMutation(
-      "主题选择",
-      { kind: "select", themeId, mode: selectedMode },
-      () => themeController.select(themeId, selectedMode),
-      () => `已应用 ${theme.manifest.name} · ${selectedMode === "light" ? "浅色" : "深色"}。`,
-    );
-    return true;
-  }
-
-  function previewTheme(themeId: string, mode?: ThemeMode) {
-    const selectedMode = resolveThemeMode(themeId, mode);
-    if (!selectedMode) return;
-    themeController.preview(themeId, selectedMode);
-    setThemePreview({ themeId, mode: selectedMode });
-  }
-
-  function restoreThemePreview() {
-    themeController.restorePreview();
-    setThemePreview(undefined);
-  }
-
-  function retryThemeMutation() {
-    if (!themeRetry) return;
-    void runThemeMutation(
-      "主题操作重试",
-      themeRetry,
-      () => themeController.retry(themeRetry),
-      () => "主题操作重试成功。",
-    );
-  }
-
-  if (!service) {
-    return (
-      <main className="rr-main-panel rr-settings-page" aria-label="ReadRay 设置">
-        <div className="rr-settings-load-error" role="status">
-          <strong>设置仅在 ReadRay 桌面应用中可用</strong>
-          <p>浏览器预览不会读取或模拟 Windows 凭据与本地数据库。</p>
-        </div>
-      </main>
-    );
-  }
-
-  if (loadStatus === "loading") {
-    return (
-      <main className="rr-main-panel rr-settings-page" aria-label="ReadRay 设置">
-        <SettingsLoading />
-      </main>
-    );
-  }
-
-  if (loadStatus === "error" || !snapshot) {
-    return (
-      <main className="rr-main-panel rr-settings-page" aria-label="ReadRay 设置">
-        <div className="rr-settings-load-error" role="alert">
-          <strong>暂时无法读取设置</strong>
-          <p>{loadError}</p>
-          <button type="button" onClick={() => setRetryToken((token) => token + 1)}>
-            重试
-          </button>
-        </div>
-      </main>
-    );
-  }
-
-  const balanceStatus = balanceState.status;
-  const balance = balanceState.value;
-  const balanceError = balanceState.error === undefined
-    ? undefined
-    : errorMessage(balanceState.error);
-  const validationMessage =
-    operation === "saving"
-      ? "正在验证 DeepSeek 连接，成功后才会替换现有配置…"
-      : operationError ?? operationMessage;
-  const selectedThemeId = themePreview?.themeId ?? themeController.snapshot.currentThemeId;
-  const selectedThemeMode = themePreview?.mode ?? themeController.snapshot.currentMode;
-  const selectedTheme = themeController.snapshot.themes.find(
-    (theme) => theme.manifest.id === selectedThemeId,
-  );
-  const themeBusy =
-    themeStatus === "loading" || themeController.status === "loading";
-
-  return (
-    <main className="rr-main-panel rr-settings-page" aria-label="ReadRay 设置">
-      <div className="rr-settings-shell">
-        <aside className="rr-settings-nav" aria-label="设置分类">
-          <div className="rr-settings-nav-inner">
-            {settingsSections.map(([id, label]) => (
-              <button
-                type="button"
-                id={`rr-settings-${id}-tab`}
-                className={activeSection === id ? "is-active" : undefined}
-                aria-current={activeSection === id ? "page" : undefined}
-                aria-controls={`rr-settings-${id}-panel`}
-                key={id}
-                onClick={() => selectSection(id)}
-              >
-                {label}
-              </button>
-            ))}
+    <div className="preferences">
+      <TitleBar />
+      <div className="settings-body">
+        <div className="settings-content">
+          <div className="brand">
+            <img src="/branding/readray-startup-icon.png" width="56" height="56" alt="" />
+            <h1>ReadRay</h1>
+            <p>划词、截图或输入，随时回到原文</p>
           </div>
-        </aside>
 
-        <div className="rr-settings-scroll" ref={scrollRef}>
-          <div className="rr-settings-content">
-            {activeSection === "general" ? (
-              <section
-                id="rr-settings-general-panel"
-                className="rr-settings-section"
-                aria-labelledby="rr-settings-general-tab"
-              >
-                <div className="rr-settings-group">
-                  <GroupHeading title="主题" />
-                  <div className="rr-settings-panel">
-                    <div className="rr-settings-row">
-                      <SettingsCopy label="当前主题" />
-                      <div className="rr-settings-stack-control">
-                        <div className="rr-settings-theme-actions">
-                          <SettingsSelect
-                            className="rr-settings-theme-select"
-                            label="主题"
-                            value={selectedThemeId}
-                            options={themeController.snapshot.themes.map((theme) => ({
-                              value: theme.manifest.id,
-                              label: theme.manifest.name,
-                            }))}
-                            disabled={themeBusy || themeController.status === "error"}
-                            onChange={(value) => selectTheme(value)}
-                            onPreview={(value) => previewTheme(value)}
-                            onPreviewCancel={restoreThemePreview}
-                          />
-                          <SettingsSelect
-                            className="rr-settings-theme-mode-select"
-                            label="主题模式"
-                            value={selectedThemeMode}
-                            options={
-                              selectedTheme?.manifest.modes.map((mode) => ({
-                                value: mode,
-                                label: mode === "light" ? "浅色" : "深色",
-                              })) ?? []
-                            }
-                            disabled={
-                              themeBusy ||
-                              themeController.status === "error" ||
-                              (selectedTheme?.manifest.modes.length ?? 0) <= 1
-                            }
-                            onChange={(value) => selectTheme(
-                              selectedThemeId,
-                              value as ThemeMode,
-                            )}
-                            onPreview={(value) => previewTheme(
-                              selectedThemeId,
-                              value as ThemeMode,
-                            )}
-                            onPreviewCancel={restoreThemePreview}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  {themeController.status === "error" ? (
-                    <div className="rr-settings-inline-message is-error" role="alert">
-                      <span>主题读取失败，已保持当前配色：{themeController.error}</span>
-                      <button type="button" onClick={() => void themeController.reload()}>
-                        重试读取
-                      </button>
-                    </div>
-                  ) : null}
-                  {themeMessage && themeStatus === "error" ? (
-                    <div
-                      className="rr-settings-inline-message is-error"
-                      role="alert"
-                    >
-                      <span>{themeMessage}</span>
-                      {themeRetry ? (
-                        <button type="button" onClick={retryThemeMutation}>
-                          重试
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="rr-settings-group">
-                  <GroupHeading title="划词解释" />
-                  <div className="rr-settings-panel">
-                    <div className="rr-settings-row">
-                      <SettingsCopy label="减少动态效果" />
-                      <div className="rr-settings-control">
-                        <button
-                          className={`rr-settings-switch${
-                            snapshot.preferences.selectionExplanationDisplayMode ===
-                            "reducedMotion"
-                              ? " is-on"
-                              : ""
-                          }`}
-                          type="button"
-                          role="switch"
-                          aria-checked={
-                            snapshot.preferences.selectionExplanationDisplayMode ===
-                            "reducedMotion"
-                          }
-                          aria-label="减少动态效果"
-                          disabled={preferenceStatus === "loading"}
-                          onClick={() => patchPreferences({
-                            selectionExplanationDisplayMode:
-                              snapshot.preferences.selectionExplanationDisplayMode ===
-                              "reducedMotion"
-                                ? "standard"
-                                : "reducedMotion",
-                          })}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rr-settings-group">
-                  <GroupHeading title="语言与输入" meta="单行解释查询固定使用 Enter" />
-                  <div className="rr-settings-panel">
-                    <div className="rr-settings-row">
-                      <SettingsCopy label="界面语言" />
-                      <div className="rr-settings-stack-control">
-                        <SettingsSelect
-                          className="rr-settings-language-select"
-                          label="界面语言"
-                          value="zh-CN"
-                          options={[{ value: "zh-CN", label: "简体中文" }]}
-                          disabled
-                          onChange={() => undefined}
-                        />
-                      </div>
-                    </div>
-                    <div className="rr-settings-row">
-                      <SettingsCopy
-                        label="发送快捷键"
-                      />
-                      <div className="rr-settings-stack-control">
-                        <SettingsSelect
-                          className="rr-settings-send-select"
-                          label="发送快捷键"
-                          value={snapshot.preferences.sendShortcut}
-                          options={[
-                            { value: "enter", label: "Enter 发送" },
-                            { value: "ctrlEnter", label: "Ctrl+Enter 发送" },
-                          ]}
-                          disabled={preferenceStatus === "loading"}
-                          onChange={(value) =>
-                            patchPreferences({
-                              sendShortcut: value as AppPreferences["sendShortcut"],
-                            })
-                          }
-                        />
-                        <div className="rr-settings-status-line">
-                          {snapshot.preferences.sendShortcut === "enter"
-                            ? "Enter 发送，Shift+Enter 换行"
-                            : "Ctrl+Enter 发送，Enter 换行"}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                  {preferenceStatus === "error" && preferenceMessage ? (
-                    <div
-                      className="rr-settings-inline-message is-error"
-                      role="alert"
-                    >
-                      <span>{preferenceMessage}</span>
-                      {failedPreferences ? (
-                        <button
-                          type="button"
-                          onClick={() => void savePreferences(failedPreferences)}
-                        >
-                          重试
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="rr-settings-group">
-                  <GroupHeading title="全局快捷键" meta="按下 Esc 可取消录制" />
-                  <div className="rr-settings-panel">
-                    <ShortcutRow
-                      name="快速查询"
-                      value={snapshot.preferences.quickQueryBinding}
-                      recording={recordingShortcut === "quickQueryBinding"}
-                      disabled={
-                        !shortcutRecordingReady ||
-                        preferenceStatus === "loading" ||
-                        (
-                          recordingShortcut !== undefined &&
-                          recordingShortcut !== "quickQueryBinding"
-                        )
-                      }
-                      isDefault={
-                        shortcutBindingIdentity(snapshot.preferences.quickQueryBinding) ===
-                        shortcutBindingIdentity(DEFAULT_APP_PREFERENCES.quickQueryBinding)
-                      }
-                      onRecord={() => void startShortcutRecording("quickQueryBinding")}
-                      onRestore={() => patchPreferences({
-                        quickQueryBinding: DEFAULT_APP_PREFERENCES.quickQueryBinding,
-                      })}
-                    />
-                    <ShortcutRow
-                      name="选区解释"
-                      value={snapshot.preferences.selectionExplanationBinding}
-                      recording={recordingShortcut === "selectionExplanationBinding"}
-                      disabled={
-                        !shortcutRecordingReady ||
-                        preferenceStatus === "loading" ||
-                        (
-                          recordingShortcut !== undefined &&
-                          recordingShortcut !== "selectionExplanationBinding"
-                        )
-                      }
-                      isDefault={
-                        shortcutBindingIdentity(
-                          snapshot.preferences.selectionExplanationBinding,
-                        ) === shortcutBindingIdentity(
-                          DEFAULT_APP_PREFERENCES.selectionExplanationBinding,
-                        )
-                      }
-                      onRecord={() => void startShortcutRecording("selectionExplanationBinding")}
-                      onRestore={() => patchPreferences({
-                        selectionExplanationBinding:
-                          DEFAULT_APP_PREFERENCES.selectionExplanationBinding,
-                      })}
-                    />
-                  </div>
-                  {shortcutError ? (
-                    <div className="rr-settings-inline-message is-error" role="alert">
-                      <span>{shortcutError}</span>
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="rr-settings-group">
-                  <GroupHeading title="启动与关闭" />
-                  <div className="rr-settings-panel">
-                    <div className="rr-settings-row">
-                      <SettingsCopy label="开机启动" />
-                      <div className="rr-settings-stack-control">
-                        <div className="rr-settings-control">
-                          <button
-                            className={`rr-settings-switch${snapshot.autostartEnabled ? " is-on" : ""}`}
-                            type="button"
-                            role="switch"
-                            aria-checked={snapshot.autostartEnabled}
-                            aria-label="开机启动"
-                            disabled={autostartStatus === "loading"}
-                            onClick={() => void toggleAutostart()}
-                          />
-                          <span>{snapshot.autostartEnabled ? "已开启" : "已关闭"}</span>
-                        </div>
-                        {autostartStatus === "error" && autostartMessage ? (
-                          <div
-                            className="rr-settings-action-status is-error"
-                            role="alert"
-                          >
-                            {autostartMessage}
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="rr-settings-row">
-                      <SettingsCopy label="关闭主窗口时" />
-                      <div className="rr-settings-stack-control">
-                        <SettingsSelect
-                          className="rr-settings-close-select"
-                          label="关闭主窗口时"
-                          value={snapshot.preferences.closeBehavior}
-                          options={[
-                            { value: "hideToTray", label: "隐藏到托盘" },
-                            { value: "exit", label: "退出 ReadRay" },
-                          ]}
-                          disabled={preferenceStatus === "loading"}
-                          onChange={(value) => patchPreferences({
-                            closeBehavior: value as AppPreferences["closeBehavior"],
-                          })}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-              </section>
-            ) : null}
-
-            {activeSection === "ai" ? (
-              <section
-                id="rr-settings-ai-panel"
-                className="rr-settings-section"
-                aria-labelledby="rr-settings-ai-tab"
-              >
-                <div className="rr-settings-provider-head">
-                  <div className="rr-settings-provider-title">
-                    <span className="rr-settings-provider-logo">D</span>
-                    <div>
-                      <strong>DeepSeek</strong>
-                    </div>
-                  </div>
-                  <span
-                    className={`rr-settings-pill ${
-                      snapshot.apiKeyConfigured ? "is-success" : "is-warn"
-                    }`}
-                  >
-                    <span />
-                    {snapshot.apiKeyConfigured ? "API Key 已配置" : "API Key 未配置"}
+          <fieldset className="theme-picker" disabled={recording}>
+            <legend>外观主题</legend>
+            <div className="theme-options">
+              {themes.map(option => (
+                <label key={option.id}>
+                  <input type="radio" name="theme" value={option.id} checked={theme === option.id}
+                    onChange={() => chooseTheme(option.id)} />
+                  <span className="theme-preview" data-theme={option.id} aria-hidden="true">
+                    <span>Aa</span><i /><i />
                   </span>
-                </div>
-
-                <div className="rr-settings-key-panel">
-                  <div className="rr-settings-key-form">
-                    <div className="rr-settings-key-copy">
-                      <strong>API Key</strong>
-                    </div>
-                    {editingKey ? (
-                      <form className="rr-settings-key-actions" onSubmit={saveApiKey}>
-                        <input
-                          className="rr-settings-text-input"
-                          type="password"
-                          value={keyDraft}
-                          autoComplete="off"
-                          spellCheck={false}
-                          aria-label="DeepSeek API Key"
-                          placeholder="填写 DeepSeek API Key"
-                          disabled={operation !== "idle"}
-                          onChange={(event) => {
-                            setKeyDraft(event.target.value);
-                            setOperationError(undefined);
-                            setOperationMessage(undefined);
-                          }}
-                        />
-                        <button
-                          className="rr-settings-button is-primary"
-                          type="submit"
-                          disabled={operation !== "idle"}
-                        >
-                          {operation === "saving" ? "正在验证…" : "验证并保存"}
-                        </button>
-                        {snapshot.apiKeyConfigured ? (
-                          <button
-                            className="rr-settings-button is-ghost"
-                            type="button"
-                            disabled={operation !== "idle"}
-                            onClick={() => {
-                              setEditingKey(false);
-                              setKeyDraft("");
-                              setOperationError(undefined);
-                            }}
-                          >
-                            取消
-                          </button>
-                        ) : null}
-                      </form>
-                    ) : (
-                      <div className="rr-settings-key-actions">
-                        <span className="rr-settings-masked-key" aria-label="API Key 已隐藏">
-                          已配置 · 不返回明文
-                        </span>
-                        <button
-                          className="rr-settings-button"
-                          type="button"
-                          onClick={() => {
-                            setEditingKey(true);
-                            setOperationError(undefined);
-                            setOperationMessage(undefined);
-                          }}
-                        >
-                          更新
-                        </button>
-                        <button
-                          className="rr-settings-button is-danger"
-                          type="button"
-                          onClick={() => {
-                            setConfirmingClear(true);
-                            setOperationError(undefined);
-                          }}
-                        >
-                          清除
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  {validationMessage ? (
-                    <div
-                      className={`rr-settings-validation${
-                        operation === "saving"
-                          ? " is-loading"
-                          : operationError
-                            ? " is-error"
-                            : operationMessage
-                              ? " is-success"
-                              : ""
-                      }`}
-                      aria-live="polite"
-                    >
-                      {validationMessage}
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="rr-settings-row rr-settings-model-row">
-                  <SettingsCopy label="模型" />
-                  <SettingsSelect
-                    className="rr-settings-model-select"
-                    label="DeepSeek 模型"
-                    value={snapshot.model}
-                    options={[{ value: snapshot.model, label: snapshot.model }]}
-                    disabled
-                    onChange={() => undefined}
-                  />
-                </div>
-
-                <div className="rr-settings-balance-card">
-                  <div>
-                    <div className="rr-settings-balance-label">DEEPSEEK 账户余额</div>
-                    {balance?.balances.length ? (
-                      <div className="rr-settings-balance-list">
-                        {balance.balances.map((item) => (
-                          <div className="rr-settings-balance-item" key={item.currency}>
-                            <div className="rr-settings-balance-value">
-                              {item.totalBalance}<span>{item.currency}</span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="rr-settings-balance-value">
-                        {!snapshot.apiKeyConfigured
-                          ? "配置 API Key 后可查询"
-                          : balanceStatus === "loading"
-                            ? "正在查询…"
-                            : balanceStatus === "error"
-                              ? "余额查询失败"
-                              : balanceStatus === "success"
-                                ? "未返回余额"
-                                : "正在准备查询…"}
-                      </div>
-                    )}
-                    {balanceStatus === "error" && balanceError ? (
-                      <div className="rr-settings-balance-error" role="alert">
-                        查询详情：{balanceError}
-                      </div>
-                    ) : null}
-                  </div>
-                  <button
-                    className="rr-settings-button"
-                    type="button"
-                    disabled={!snapshot.apiKeyConfigured || balanceStatus === "loading"}
-                    onClick={refreshBalance}
-                  >
-                    {balanceStatus === "loading"
-                      ? "正在刷新…"
-                      : balanceStatus === "error"
-                        ? "重试查询"
-                        : "刷新余额"}
-                  </button>
-                </div>
-
-                <div className="rr-settings-usage-card">
-                  <div className="rr-settings-usage-head">
-                    <div>
-                      <strong>ReadRay 使用量</strong>
-                      <span>仅统计 ReadRay 收到的真实 DeepSeek usage</span>
-                    </div>
-                    <div className="rr-settings-segmented" aria-label="使用量时间范围">
-                      {usageRanges.map(([range, label]) => (
-                        <button
-                          className={range === usageRange ? "is-active" : undefined}
-                          type="button"
-                          aria-pressed={range === usageRange}
-                          onClick={() => selectUsageRange(range)}
-                          key={range}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="rr-settings-usage-body">
-                    <div className="rr-settings-usage-total-label">READRAY 使用 TOKEN</div>
-                    <div className="rr-settings-usage-total">
-                      {usageSummary ? formatUsageNumber(usageSummary.totalTokens) : "—"}
-                      <span className="rr-settings-usage-unit">Token</span>
-                    </div>
-                    <div className="rr-settings-usage-meta-grid">
-                      <div className="rr-settings-usage-meta-item">
-                        <span>AI 请求次数</span>
-                        <strong>
-                          {usageSummary ? formatUsageNumber(usageSummary.requestCount) : "—"}
-                        </strong>
-                      </div>
-                      <div className="rr-settings-usage-meta-item">
-                        <span>统计开始日期</span>
-                        <strong>
-                          {usageSummary
-                            ? formatUsageDate(usageSummary.statisticsStartUnixMs)
-                            : "—"}
-                        </strong>
-                      </div>
-                    </div>
-                    <div className="rr-settings-usage-breakdown">
-                      {(
-                        [
-                          ["explanation_query", "解释查询"],
-                          ["quick_ai", "Quick AI"],
-                          ["writing", "写作"],
-                          ["review_card", "复习制卡"],
-                        ] as const
-                      ).map(([category, label]) => {
-                        const item = usageSummary
-                          ? usageCategory(usageSummary, category)
-                          : undefined;
-                        return (
-                          <div key={category}>
-                            <span>{label}</span>
-                            <strong>
-                              {item ? formatUsageNumber(item.totalTokens) : "—"}
-                            </strong>
-                            <small>
-                              {item
-                                ? `${formatUsageNumber(item.requestCount)} 次 · 输入 ${formatUsageNumber(
-                                    item.promptTokens,
-                                  )} / 输出 ${formatUsageNumber(item.completionTokens)}`
-                                : "—"}
-                            </small>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {usageStatus === "loading" ? (
-                      <div className="rr-settings-usage-status" role="status">
-                        正在读取本地使用量…
-                      </div>
-                    ) : null}
-                    {usageStatus === "error" ? (
-                      <div className="rr-settings-usage-status is-error" role="alert">
-                        <span>读取失败：{usageError}</span>
-                        <button
-                          className="rr-settings-button"
-                          type="button"
-                          onClick={() => setUsageRetryToken((token) => token + 1)}
-                        >
-                          重试读取
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              </section>
-            ) : null}
-
-            {activeSection === "data" ? (
-              <section
-                id="rr-settings-data-panel"
-                className="rr-settings-section"
-                aria-labelledby="rr-settings-data-tab"
-              >
-                <div className="rr-settings-group">
-                  <GroupHeading title="数据目录" />
-                  <div className="rr-settings-panel">
-                    <div className="rr-settings-row">
-                      <SettingsCopy label="ReadRay 数据目录" />
-                      <div className="rr-settings-stack-control">
-                        <div className="rr-settings-path-actions">
-                          <div className="rr-settings-path-box" title={snapshot.appDataDirectory}>
-                            <FolderIcon />
-                            <span>{snapshot.appDataDirectory}</span>
-                          </div>
-                          <button
-                            className="rr-settings-button"
-                            type="button"
-                            disabled={directoryStatus === "loading"}
-                            onClick={() => void openDataDirectory()}
-                          >
-                            {directoryStatus === "loading"
-                              ? "正在打开…"
-                              : directoryStatus === "error"
-                                ? "重试打开"
-                              : "打开数据目录"}
-                          </button>
-                        </div>
-                        {directoryMessage ? (
-                          <div
-                            className={`rr-settings-action-status ${
-                              directoryStatus === "error" ? "is-error" : "is-success"
-                            }`}
-                            role={directoryStatus === "error" ? "alert" : "status"}
-                          >
-                            {directoryMessage}
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="rr-settings-row">
-                      <SettingsCopy label="数据概览" />
-                      <div className="rr-settings-counts">
-                        <div><span>学习记录</span><strong>{snapshot.learningRecordCount}</strong></div>
-                        <div><span>对话</span><strong>{snapshot.conversationCount}</strong></div>
-                        <div><span>写作</span><strong>{snapshot.writingDocumentCount}</strong></div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="rr-settings-group">
-                  <GroupHeading title="备份" />
-                  <div className="rr-settings-panel">
-                    <div className="rr-settings-backup-panel">
-                      <div className="rr-settings-backup-head">
-                        <div>
-                          <strong>备份全部 ReadRay 数据</strong>
-                          <p>不包含 API Key。</p>
-                        </div>
-                        <button
-                          className="rr-settings-button is-primary"
-                          type="button"
-                          disabled={backupStatus === "loading"}
-                          onClick={() => void createDatabaseBackup()}
-                        >
-                          {backupStatus === "loading"
-                            ? "正在备份…"
-                            : backupStatus === "error"
-                              ? "重试备份"
-                              : "开始备份"}
-                        </button>
-                      </div>
-                      {backupMessage ? (
-                        <div
-                          className={`rr-settings-action-status ${
-                            backupStatus === "error" ? "is-error" : "is-success"
-                          }`}
-                          role={backupStatus === "error" ? "alert" : "status"}
-                          title={backupResult?.filePath}
-                        >
-                          {backupMessage}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-
-              </section>
-            ) : null}
-
-            {activeSection === "about" ? (
-              <section
-                id="rr-settings-about-panel"
-                className="rr-settings-section"
-                aria-labelledby="rr-settings-about-tab"
-              >
-                <div className="rr-settings-about">
-                  <span className="rr-settings-about-mark">R</span>
-                  <div>
-                    <h2>ReadRay</h2>
-                    <p>Windows-first、本地数据优先的英语学习 Agent。</p>
-                  </div>
-                  <code>{snapshot.appVersion}</code>
-                </div>
-                <button
-                  className="rr-settings-link-row"
-                  type="button"
-                  onClick={() => setShowingLicenses(true)}
-                >
-                  <strong>许可证与第三方材料</strong>
-                  <ArrowIcon />
-                </button>
-                <SettingsUpdateRow />
-              </section>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
-      {confirmingClear ? (
-        <div className="rr-settings-dialog-backdrop">
-          <section
-            className="rr-settings-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="rr-settings-clear-title"
-          >
-            <h2 id="rr-settings-clear-title">清除 DeepSeek API Key？</h2>
-            <p>
-              清除后本地内容仍可查看，但解释、Quick AI 与写作 AI 功能将不可用。
-            </p>
-            {operationError ? <div className="rr-settings-dialog-error">{operationError}</div> : null}
-            <div className="rr-settings-dialog-actions">
-              <button
-                className="rr-settings-button"
-                type="button"
-                disabled={operation === "clearing"}
-                onClick={() => {
-                  setConfirmingClear(false);
-                  setOperationError(undefined);
-                }}
-              >
-                取消
-              </button>
-              <button
-                className="rr-settings-button is-danger"
-                type="button"
-                disabled={operation === "clearing"}
-                onClick={() => void clearApiKey()}
-              >
-                {operation === "clearing" ? "正在清除…" : operationError ? "重试清除" : "确认清除"}
-              </button>
-            </div>
-          </section>
-        </div>
-      ) : null}
-
-      {showingLicenses ? (
-        <div className="rr-settings-dialog-backdrop">
-          <section
-            className="rr-settings-dialog rr-settings-license-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="rr-settings-license-title"
-          >
-            <div className="rr-settings-license-head">
-              <div>
-                <h2 id="rr-settings-license-title">许可证与第三方材料</h2>
-                <p>以下材料随 ReadRay 字体与主题资源一起打包，可展开查看完整许可证文本。</p>
-              </div>
-              <button
-                className="rr-settings-button"
-                type="button"
-                onClick={() => setShowingLicenses(false)}
-              >
-                关闭
-              </button>
-            </div>
-            <div className="rr-settings-license-list">
-              {licenseMaterials.map((material) => (
-                <details key={material.name}>
-                  <summary>
-                    <strong>{material.name}</strong>
-                    <span>{material.license}</span>
-                  </summary>
-                  <pre>{material.text}</pre>
-                </details>
+                  <span className="theme-name">{option.name}</span>
+                  {theme === option.id && <span className="theme-check"><Icon name="check" size={12} /></span>}
+                </label>
               ))}
             </div>
+          </fieldset>
+
+          <section className="setting">
+            <div className="setting-row">
+              <span className="tile service"><Icon name="translate" size={19} /></span>
+              <div className="service-name">
+                <h2><label htmlFor="target-language">目标语言</label></h2>
+                <p id="language-help">{language === "auto"
+                  ? "英、日、韩译为简体中文，中文译为英语"
+                  : "划词、截图、输入和卡内查词统一生效"}</p>
+              </div>
+              <div className="language-select">
+                <select id="target-language" aria-describedby="language-help" value={language} disabled={recording}
+                  onChange={event => {
+                    resetFeedback();
+                    try { saveLanguage(event.currentTarget.value as TargetLanguage); }
+                    catch { setError("无法保存目标语言，请检查应用的本地存储。"); }
+                  }}>
+                  {Object.entries(languages).map(([code, label]) => <option value={code} key={code}>{label}</option>)}
+                </select>
+                <Icon name="down" size={14} />
+              </div>
+            </div>
           </section>
+
+          <section className="setting">
+            {[false,true].map(shot => {
+              const active = recording && captureKey.current === shot;
+              const problem = shot ? settings?.captureError : settings?.shortcutError;
+              return <div className="hotkey" key={String(shot)}>
+                <div className="setting-row">
+                  <span className="tile keyboard"><Icon name={shot ? "scan" : "keyboard"} size={18} /></span>
+                  <h2>{shot ? "截图快捷键" : "划词快捷键"}</h2>
+                  <button className="shortcut" disabled={!!busy || !settings || (recording && !active)}
+                    onClick={() => void record(shot)} aria-pressed={active} title={active ? "取消录制" : "点击录制新的快捷键"}>
+                    {active ? <>取消录制 <Icon name="close" /></> :
+                      <>{settings && <Shortcut binding={shot ? settings.captureBinding : settings.binding} />}<Icon name="edit" size={14} /></>}
+                  </button>
+                </div>
+                {active && <p className="record-help" role="status">按组合键{!shot && "或双击左 Alt"}，按 Esc 取消。</p>}
+                {problem && !active && <p className="shortcut-error">{problem}</p>}
+              </div>;
+            })}
+          </section>
+
+          <section className="setting" aria-labelledby="api-title">
+            <div className="setting-row">
+              <span className="tile service"><Icon name="key" size={18} /></span>
+              <div className="service-name">
+                <h2 id="api-title">DeepSeek API Key</h2>
+                <p>{settings?.model}</p>
+              </div>
+              <small className={configured ? "configured" : ""}>
+                {!settings ? "读取中" : fromEnvironment ? "环境变量" : configured ? "已配置" : "未配置"}
+              </small>
+            </div>
+            <div className="key-controls">
+              {configured && keyMode === "saved" ? (
+                <>
+                  <span className="saved-key" aria-label="密钥已隐藏">
+                    <Icon name="key" /><span aria-hidden="true">••••••••••••</span>
+                  </span>
+                  <button disabled={disabled} onClick={() => { resetFeedback(); setKeyMode("edit"); }}>更换密钥</button>
+                  <button className="delete" disabled={disabled} aria-label="移除密钥" title="移除密钥"
+                    onClick={() => { resetFeedback(); setKeyMode("remove"); }}>
+                    <Icon name="trash" />
+                  </button>
+                </>
+              ) : configured && keyMode === "remove" ? (
+                <>
+                  <span>{fromEnvironment ? "停用环境密钥？" : "移除已保存的密钥？"}</span>
+                  <button disabled={disabled} onClick={cancelKeyChange}>取消</button>
+                  <button className="danger" disabled={disabled} onClick={() =>
+                    void change("clear_api_key", {}, fromEnvironment ? "已停用环境密钥" : "已移除密钥")
+                  }>确认移除</button>
+                </>
+              ) : (
+                <form onSubmit={e => {
+                  e.preventDefault();
+                  if (!disabled && key.trim()) void change("save_api_key", { apiKey: key }, "验证通过，密钥已保存");
+                }}>
+                  <label className="key-input">
+                    <Icon name="key" />
+                    <input type="password" aria-labelledby="api-title" autoComplete="off" spellCheck={false}
+                      maxLength={2048} autoFocus={keyMode === "edit"} disabled={disabled}
+                      placeholder={configured ? "粘贴新密钥" : "粘贴 API Key"} value={key}
+                      onChange={e => { setKey(e.target.value); resetFeedback(); }}
+                      onKeyDown={e => { if (e.key === "Escape" && configured) cancelKeyChange(); }} />
+                  </label>
+                  {configured && <button type="button" disabled={disabled} onClick={cancelKeyChange}>取消</button>}
+                  <button className="primary" disabled={!key.trim() || disabled}>
+                    {busy === "save_api_key" ? "验证中…" : "验证并保存"}
+                  </button>
+                </form>
+              )}
+            </div>
+          </section>
+
+          <label className="direct-option">
+            <input type="checkbox" checked={direct} disabled={disabled} onChange={e => {
+              try { saveDirectCapture(e.target.checked); setDirect(e.target.checked); }
+              catch { setError("无法保存截图偏好。"); }
+            }}/>
+            手动框选后直接发送给 DeepSeek 翻译
+          </label>
+          <div className="privacy">
+            <Icon name="shield" />
+            <p>选区与必要语境会发送给 DeepSeek。固定区域、粘贴或拖入的图片仅在预览确认后发送。<br />
+              点击朗读时优先播放已有音频。需要合成时，只将朗读文字发给 DeepSeek TTS（海星女声），按字符计费。<br />
+              {fromEnvironment ? "当前使用环境密钥" : "密钥由 Windows 凭据管理器保存"}，翻译和语音仅缓存在内存中，退出时清空。</p>
+          </div>
         </div>
-      ) : null}
-    </main>
+        <aside className="preview">
+          <div className="preview-title"><i className="fold"/>实时预览</div>
+          <div className="preview-stage">
+            <article className="card" data-stage="result" key={theme}>
+              <ExplanationResultContent pin={<span className="pin" aria-hidden="true"><Icon name="pin" size={18}/></span>}
+                expanded={expanded} toggle={() => setExpanded(!expanded)} highlightText={sample.source}
+                result={{kind:"phrase",sourceText:sample.source,learningTargetText:sample.source,
+                  targetLanguage:target, basicMeaning:sample.meaning,
+                  examples:[{en:sample.example,zh:sample.translation}]}}/>
+            </article>
+          </div>
+          <label className="motion"><input type="checkbox" checked={motion}
+            onChange={() => {try {setMotion(!motion);} catch {setError("无法保存动画设置。");}}}/>减少动态效果</label>
+        </aside>
+      </div>
+      <footer aria-live="polite">
+        {error ? <span className="error" role="alert"><Icon name="alert" />{error}</span> :
+          status ? <span className="success"><Icon name="check" />{status}</span> :
+          <span><Icon name="tray" />关闭设置后，ReadRay 仍在系统托盘运行</span>}
+      </footer>
+    </div>
   );
 }
-
-export default SettingsPage;

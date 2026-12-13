@@ -1,19 +1,4 @@
 export type QueryType = "word" | "phrase" | "sentence" | "paragraph";
-export type QueryDirection = "enToZh" | "zhToEn";
-
-export type SourceType =
-  | "manual"
-  | "clipboard"
-  | "windows_uia"
-  | "app_adapter"
-  | "ocr";
-
-export type CaptureInput = {
-  queryText: string;
-  contextText?: string | null;
-  sourceType: SourceType;
-  sourceApp?: string | null;
-};
 
 export type PhraseItem = {
   phrase: string;
@@ -49,7 +34,6 @@ export type WordExplanationCard = {
   phrases: PhraseItem[];
   nearMeanings: NearMeaningItem[];
   examples: ExampleItem[];
-  reviewHint?: string | null;
 };
 
 export type PhraseExplanationCard = {
@@ -62,7 +46,6 @@ export type PhraseExplanationCard = {
   sourceSentence?: string | null;
   sourceSentenceZh?: string | null;
   examples: ExampleItem[];
-  reviewHint?: string | null;
 };
 
 export type SentenceExplanationCard = {
@@ -72,7 +55,6 @@ export type SentenceExplanationCard = {
   translation: string;
   keyPoints: KeyPointItem[];
   explanation?: string | null;
-  reviewHint?: string | null;
 };
 
 export type ParagraphExplanationCard = {

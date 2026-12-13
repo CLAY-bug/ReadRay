@@ -1,195 +1,65 @@
-<h1 align="center">ReadRay</h1>
+# ReadRay Focus
 
-<p align="center">
-  把真实阅读变成可解释、可积累、可复习的英语学习过程。
-</p>
+在 Windows 上选中文字，双击左 Alt，在原文旁查看译文。支持中文、英语、日语和韩语。没有可用选区时，鼠标旁会出现「截图 / 输入 / 粘贴」。
 
-<p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0-26221f">
-  <img alt="Status" src="https://img.shields.io/badge/status-preview-cf5b2e">
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows-0078d4">
-  <img alt="Desktop" src="https://img.shields.io/badge/desktop-Tauri%202-24c8db">
-  <img alt="Local first" src="https://img.shields.io/badge/data-local--first-2f7d68">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-2f7d68">
-</p>
+## 开始使用
 
-<p align="center">
-  <a href="#产品预览">产品预览</a> ·
-  <a href="#核心能力">核心能力</a> ·
-  <a href="#本地开发">本地开发</a> ·
-  <a href="#项目状态">项目状态</a>
-</p>
+首次启动时，在设置里粘贴 DeepSeek API Key，点击「验证并保存」。验证会发送一次简短的模型请求。关闭设置后应用驻留系统托盘。左键打开设置，右键可截图、输入、重新截取固定区域或退出。
 
-<p align="center">
-  <img src="assets/readme/selection-paragraph.png" width="920" alt="ReadRay 在 Obsidian 中解释选中的英文段落">
-</p>
+| 操作 | 默认用法 |
+| --- | --- |
+| 划词翻译 | 选中文字，双击**左 Alt**。优先通过 Windows UI Automation 读取选区和必要语境。 |
+| 截图翻译 | 按 **Ctrl + Shift + X**，拖动框选。按 Esc 或右键取消。首次预览可选「翻译」或「只取字」。勾选「下次框选直接发送给 DeepSeek 翻译」后，松开鼠标即在选区旁查看译文。 |
+| 输入、粘贴和拖图 | 无选区时双击左 Alt，或从托盘打开「输入或粘贴」。输入框中按 Enter 翻译，Shift + Enter 换行。支持 Ctrl + V、点击「粘贴」和拖入图片。 |
+| 翻译原输入框 | 光标位于可读取的 Windows 原生编辑框且未选字时，双击左 Alt，选「输入」再点「读取原输入框」。校对草稿后提交，译文可手动复制。 |
+| 再截同一区域 | 在截图预览里点击「记住区域」。从托盘或操作条的回转箭头重新截取，每次先看预览。点击「已记住区域」可取消。 |
 
-ReadRay 是一个 Windows 优先、本地数据优先的英语学习 Agent。它从用户正在阅读、对话和写作的真实内容出发，提供划词解释、快捷查询、Quick AI、写作辅助、学习记忆与复习闭环，并把分散的查询逐步沉淀为可追溯的个人学习记录。
+取词较慢时会先显示「正在读取选区」，此时原应用仍保留焦点。切换到其他窗口会放弃正在读取的选区。翻译或识图等待超过 3 秒会显示已用时间，可点 × 或按 Esc 取消。取消输入翻译会返回草稿，取消图片请求会返回预览。
 
-它不是一个独立于工作流之外的单词本：用户可以在支持 Windows UI Automation 的应用中选中内容，直接获得解释；也可以回到主应用继续写作、检索历史记录和复习真正遇到过的表达。
+设置中可分别录制划词和截图组合键。双击左 Alt 仅用于划词。若组合键已被占用，请换一个组合。两个快捷键不能相同，修改失败时保留原有效绑定。
 
-## 产品预览
+在 Windows 版 Google Chrome 中使用双击左 Alt 时，ReadRay 会抑制两次松键引起的菜单聚焦，避免钉住卡片后右上角的三点按钮高亮。单按左 Alt 会等待约 380 毫秒，期间没有其他输入且仍在原窗口时才聚焦菜单。Alt 组合键和右 Alt 不参与这项处理。需要保留单按左 Alt 的即时响应时，可将划词快捷键改为组合键。
 
-### 划词查询
+## 目标语言
 
-在正在使用的 Windows 应用中选中单词、短语、句子或段落，ReadRay 会根据内容类型生成相应的解释卡。段落解释保留原文、翻译和关键表达；单词查询提供词性、音标、语境释义、搭配、近义辨析与例句。
+在设置里选择「目标语言」。可选自动、简体中文、英语、日语或韩语。切换时只更新本地偏好和预览，从下一次翻译开始生效，已显示的卡片不会自动重译。
 
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="assets/readme/selection-paragraph.png" width="600" height="468" alt="段落划词解释"></td>
-    <td width="50%" align="center"><img src="assets/readme/selection-word.png" width="600" height="468" alt="单词划词查询"></td>
-  </tr>
-  <tr>
-    <td align="center">在 Obsidian 中解释真实阅读段落</td>
-    <td align="center">在 Codex 中查询单词的上下文含义</td>
-  </tr>
-</table>
+- **自动**为默认模式。中文通常译为英语，英语、日语和韩语译为简体中文。日文里的汉字会结合所在句判断。孤立汉字和混合语言仍可能有歧义。
+- **固定语言**适用于划词、输入、粘贴、图片、截图以及普通卡和固定卡内的查词。比如阅读日文时，选择「简体中文」，整张截图和单独选中的片段都会请求中文译文。即使原文与目标语言相同，也不会自动切换到另一种语言。「只取字」仍保留原文。
+- 切换目标语言无需额外识别请求。模型仍可能误判词义或语言，应用会提示部分明显的语种不符。
 
-### 快捷查询与 Quick AI
+## 截图译文排版
 
-通过全局快捷键唤起轻量浮窗。直接输入单词可快速查询；按 `Tab` 切换到 Quick AI 后，可以继续进行英语学习、写作、翻译或通用问答。浮窗与主应用会话相互隔离，同时共享统一的桌面生命周期与安全存储边界。
+截图、粘贴和拖入图片共用自动排版，不用另开设置。普通短句和连续正文仍显示为简洁译文。
 
-<p align="center">
-  <img src="assets/readme/quick-search-input.png" width="920" alt="ReadRay 快捷查询输入框">
-</p>
+- 文章或帖子优先显示来源、作者、标题和正文，合并重复的封面标题。「示意图文字」和「附加信息」可分别展开。复制完整译文时也会包含折叠内容。
+- 单独截取流程图时直接展示节点和能辨认的连线。软件菜单按区域分组，表格按行列展示，可横向滚动，复制时用制表符分隔各列。
+- 排版和翻译在同一次图片请求中完成，展开和收起不会再次上传。模型可能误判布局或箭头方向。结构不明确或表格列数不一致时优先显示纯文本，可展开「识别原文」核对。选择「只取字」不会应用译文排版。
 
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="assets/readme/quick-search-result.png" width="600" height="400" alt="ReadRay 快捷单词查询结果"></td>
-    <td width="50%" align="center"><img src="assets/readme/quick-ai.png" width="600" height="400" alt="ReadRay Quick AI 多轮对话"></td>
-  </tr>
-  <tr>
-    <td align="center">快捷查询：释义、搭配、辨析和例句</td>
-    <td align="center">Quick AI：支持流式输出的独立多轮对话</td>
-  </tr>
-</table>
+「示意图文字」和「附加信息」折叠时会预览少量短标签。若已识别到原文，但译文格式异常或未通过语种检查，可直接复制原文。点击「重译图片」会再次发送图片，可能再次计费。
 
-### 主应用：今天、写作、记忆与复习
+## 阅读与查词
 
-ReadRay 主应用把查询之后的学习过程连接起来：今天页汇总本机当天的学习动态并提供常用入口；写作页提供与当前文章和选区相关的反馈；记忆页统一检索真实学习记录并保留来源；复习页从这些记录生成可追溯的复习卡片。
+- 单词和短语先显示语境义，展开「详细释义」可看原文和模型提供的例句、搭配或辨析。展开后的长文超出窗口可用高度时，正文独立滚动，图钉和底部工具栏保持可见。原文标题旁可以复制原文，拖选短语后在底栏点击「查词」。
+- 翻译整句后，展开「识别原文」或「原文」。点一个词直接查义，拖选一段再点「查词」查短语。请求使用选中的词和所在原句。查词期间原卡片仍可阅读，失败可在原处重试。点「整句」或按 Esc 回到原来的阅读位置，无需重新上传图片。仅取字时也可直接查词或复制原文。
+- 截图结果只显示文字。翻译日文图片时默认忽略汉字旁的小号振假名，保留正文假名。若需要注音，请选择「只取字」，该模式不做注音过滤。开启直接翻译后，可在框选时按空格临时切回预览，用于取字、重选或记住区域。设置里可以关闭直接翻译。
+- 点扬声器使用 DeepSeek 海星女声朗读，再点一次停止。译为中文时，主按钮朗读外语原文；译为英、日、韩时朗读译文。只在点击且没有可复用的音频时，才向 [DeepSeek TTS](https://api-docs.deepseek.com/zh-cn/guides/tts/) 发送朗读文字并按字符计费。不会附带原图、上下文或整张卡片。合成失败后可手动重试。点击复制图标才会写入剪贴板。
+- 按 Esc 或点击其他窗口收起普通结果。输入草稿在切换窗口时保持打开，便于拖入图片。点击图钉可保留结果并继续查询，最多固定 8 张。拖动上沿可移动，再点图钉关闭。
+- 设置里的实时预览和浮窗使用同一个结果组件。默认 ReadRay 有石墨色与纸白色外观，跟随系统明暗偏好。也可选择 Linear、Notion、Apple、Raycast，或启用「减少动态效果」。
 
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="assets/readme/today.png" width="600" height="433" alt="ReadRay 今天页面"></td>
-    <td width="50%" align="center"><img src="assets/readme/writing.png" width="600" height="433" alt="ReadRay 写作页面与写作辅助侧栏"></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>今天</strong>：查看当天学习概况并快速返回最近内容</td>
-    <td align="center"><strong>写作</strong>：围绕文章与当前选区获得写作反馈</td>
-  </tr>
-</table>
+## 数据、服务与限制
 
-写作支持文章新建、搜索、自动保存、全文检查、选区问答、修改差异对比以及完成版本管理；写作辅助会结合当前段落给出表达简化、相关词组和后续写作方向。
+- 不后台监听剪贴板，不模拟复制或粘贴，不自动改写原应用。读取原输入框仅支持能重新定位、非密码、非只读且提供 UIA ValuePattern 的原生编辑控件。网页和自绘控件可改用选区、粘贴或截图。
+- 划词未命中缓存时，将选区及必要上下文发给 DeepSeek。单次正文和上下文各限 4096 字符。取词失败、超时或选区不可用时显示操作条。
+- 截图只读取框选矩形。手动框选默认先预览，启用直接翻译后松开鼠标即发送框选图。固定区域、粘贴、拖入的图片始终在预览确认后才发送给 DeepSeek。普通翻译一次请求同时识别和翻译，只取字只返回原文。图片请求超时为 35 秒，失败后需手动重试。取消可停止本地等待，已发出的内容无法撤回。
+- 支持 PNG、JPEG、WebP、GIF 首帧和 BMP。文件和编码后的 PNG 均不超过 12 MiB，最多 1200 万像素，单边不超过 8192 像素。请分段截取密集长文。动态画面以松开鼠标后实际截取的预览为准。受保护窗口可能无法截图。
+- 固定区域只在本次运行中记住位置，显示器布局变化后需要重选。没有定时截图或连续请求。图片和识别结果仅在内存中处理。
+- 文本翻译和语音分别缓存在内存中，退出应用、替换或清除密钥时清空。文本翻译最多留 128 条，按整理后的查询文字、实际使用的语境和目标语言设置匹配。
+- 普通卡与固定卡共用语音缓存，只比较朗读内容（合并多余空白，保留大小写和标点）。单独朗读同一个词可跨句复用，整句按整段匹配。缓存最多 128 条，音频和索引文字合计最多 8 MiB，超限先淘汰最久未用的内容。
+- 朗读时边接收边播放。连续 15 秒未收到可播放的音频会停止等待，保留卡片内容。单条超过 2 MiB（约 44 秒）仍能播放，但不缓存。合成中断、音频被淘汰或清空后，再次点击会重新请求，可能再次计费。
+- 应用沿用独立标识 `com.readray.focus`，不读取或迁移旧版数据库与凭据。API Key 保存在 Windows 凭据管理器。配置目录下的 `shortcut.json` 和 `capture.json` 分别保存划词和截图快捷键。WebView 本地存储仅记录主题、动效与框选直译偏好。两版同时运行时请分开设置快捷键。
+- 使用同一份 API Key 和 `/chat/completions` 客户端。默认模型为 `deepseek-flash`，保留 `DEEPSEEK_MODEL` 覆盖。请选用支持图片的模型，应用不会自动切换或调用本地 OCR。可查阅 [DeepSeek 图像输入格式](https://api-docs.deepseek.com/guides/vision/) 和 [模型能力与计费](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)。
 
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="assets/readme/memory.png" width="600" height="480" alt="ReadRay 记忆页面"></td>
-    <td width="50%" align="center"><img src="assets/readme/review.png" width="600" height="480" alt="ReadRay 复习页面"></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>记忆</strong>：按单词、短语、句子和段落检索学习记录</td>
-    <td align="center"><strong>复习</strong>：从真实学习记录生成带来源的复习卡片</td>
-  </tr>
-</table>
+## 开发
 
-## 核心能力
-
-- **上下文解释**：通过 Windows UI Automation 获取选区与必要上下文，为单词、短语、句子和段落生成不同结构的解释卡。
-- **快捷查询**：无需切换当前应用，通过可配置全局快捷键完成主动单词查询和轻量问答；输入框提供词频与历史学习目标候选抽屉。
-- **Quick AI**：支持多轮会话、流式输出、停止、重试、历史恢复和受控 Markdown 渲染。
-- **写作闭环**：围绕真实文章提供自动保存、全文检查、选区问答、差异确认和版本管理。
-- **学习记忆**：使用本地 SQLite 保存并检索可追溯的学习事件，不以演示 fixture 代替正式数据。
-- **复习闭环**：根据真实学习记录生成复习 Feed，支持提示、揭晓、记得/忘了、撤销、来源追溯和卡片质量反馈。
-- **Windows 桌面体验**：支持系统托盘、单实例、隐藏启动、主窗口恢复、普通组合键与双击左 Alt 快捷键、开机启动与安全退出。
-- **主题设置**：支持随包内置主题与浅/深色模式，并在多窗口之间保持一致。
-
-## 数据与隐私
-
-ReadRay 采用本地数据优先的设计：
-
-- 学习记录、文章、会话和非敏感设置保存在本机 SQLite 数据库中。
-- DeepSeek API Key 保存在 Windows Credential Manager，不写入 SQLite、数据库备份或普通日志。
-- 数据库备份不包含 API Key。
-- 浏览器预览使用的 fixture 与正式 Tauri 数据路径隔离。
-- 只有在调用解释、Quick AI 或写作辅助时，完成当前请求所需的内容才会发送给模型服务。
-
-## 技术架构
-
-| 层 | 技术与职责 |
-|---|---|
-| 桌面运行时 | Tauri 2、Rust、Windows UI Automation、系统托盘与窗口生命周期 |
-| 前端 | React、TypeScript、Vite |
-| 正式数据 | SQLite、版本化迁移、typed Rust commands |
-| 模型服务 | DeepSeek，共用 HTTP 客户端与统一用量记录 |
-| 凭据 | Windows Credential Manager |
-| 测试 | Node.js 内置 test runner、Rust unit/integration tests |
-
-正式功能遵循 `Page -> Service -> Repository -> typed Rust command`。React 页面不直接访问 SQLite，也不直接调用模型；异步结果通过数据库 ID、revision、request key 和当前挂载状态进行约束，避免迟到请求覆盖更新状态。
-
-## 本地开发
-
-### 环境要求
-
-- Windows 10/11
-- Node.js 与 pnpm
-- Rust stable MSVC 工具链
-- Microsoft C++ Build Tools 与 Windows SDK
-- Microsoft Edge WebView2 Runtime
-
-### 启动项目
-
-```powershell
-pnpm install
-pnpm tauri dev
-```
-
-API Key 可以在应用设置页中配置；首次启动且尚未配置时，主窗口会显示引导卡片，可点击直达“设置 → AI 服务”。仅 debug 开发构建可以复制 `.env.example` 为 `.env` 并填写 `DEEPSEEK_API_KEY`；release 构建不读取项目 `.env` 或进程环境回退，只使用 Windows Credential Manager。真实 `.env` 已被忽略，不应提交到仓库。
-
-### 构建与验证
-
-```powershell
-pnpm test:overlay
-pnpm test:conversation
-pnpm test:review
-pnpm test:writing
-pnpm test:settings
-pnpm build
-
-cargo fmt --manifest-path src-tauri\Cargo.toml --check
-cargo check --manifest-path src-tauri\Cargo.toml
-cargo test --manifest-path src-tauri\Cargo.toml
-```
-
-生成桌面安装包：
-
-```powershell
-pnpm release:build
-```
-
-该命令生成 Windows x64 NSIS 安装包，通常位于 `src-tauri/target/release/bundle/nsis/`。安装包包含安装目录选择、开始菜单快捷方式、MIT 许可页和 WebView2 bootstrapper；当前版本使用当前用户安装模式，不要求管理员权限。正式发布前仍需在干净 Windows 环境验证安装、升级、卸载、首次配置、快捷键、托盘和核心流程。
-
-## 项目状态
-
-ReadRay 当前发布 **0.1.0 Preview**，应用版本为 `0.1.0`。
-
-- 已完成核心学习链路、写作、会话管理、设置、Windows 桌面生命周期和基于真实学习记录的复习闭环。
-- 长期学习者记忆、个性化排序和效果评估仍属于后续阶段，首个 Preview 不承诺这些能力。
-- 目前以 Windows 为唯一正式目标。
-- Windows 安装包将在 [GitHub Releases](https://github.com/CLAY-bug/ReadRay/releases) 发布；首次启动后按引导卡片进入“设置 → AI 服务”填写并验证 DeepSeek API Key。
-- OCR、本地大模型、浏览器插件和 macOS 支持不在当前范围内。
-
-## 参与项目
-
-ReadRay 目前由个人维护，欢迎通过 Issue 提交缺陷、体验反馈和功能建议，也欢迎提交范围清晰、带有验证证据的 Pull Request。
-
-在进行较大改动前，建议先通过 Issue 说明目标、使用场景和预期行为，以便确认功能边界与现有扩展点。
-
-## 内置数据与第三方组件
-
-- 随包英文本地词表（输入补全）提取自 [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) 的英文 OpenSubtitles 词频数据（MIT License），由 `scripts/gen-vocabulary.mjs` 一次性生成，仅保留纯拉丁词形并按使用频率降序排列。
-- 随包字体（Geist、Geist Mono、Newsreader、思源黑体、思源宋体）以 SIL OFL 授权分发，许可证文本见 `src/assets/fonts/licenses/`。
-- 内置主题中 Flexoki 来源于 Steph Ango 的 Flexoki 1.1.0（MIT）；部分 Codex 预设主题来自各开源社区（MIT）与 OpenAI Codex 产品内置主题，具体来源与许可标注在主题数据文件中。
-
-## 许可证
-
-ReadRay 基于 [MIT License](LICENSE) 开源。
+项目使用 Tauri 2、Rust、React 和 TypeScript。Windows 工具链、构建和测试命令见 [开发环境](docs/WINDOWS_ENVIRONMENT.md)。

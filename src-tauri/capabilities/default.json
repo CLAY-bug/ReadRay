@@ -1,18 +1,14 @@
 {
-  "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
-  "windows": ["main"],
+  "description": "设置与划词卡片",
+  "windows": [
+    "settings",
+    "overlay",
+    "overlay-query-*"
+  ],
   "permissions": [
-    "core:default",
-    "core:window:allow-start-resize-dragging",
-    "core:window:allow-set-background-color",
-    "core:webview:allow-set-webview-background-color",
-    "opener:default",
-    "dialog:allow-open",
-    "dialog:allow-save",
-    "clipboard-manager:allow-read-text",
-    "clipboard-manager:allow-write-text",
-    "updater:default"
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging"
   ]
 }

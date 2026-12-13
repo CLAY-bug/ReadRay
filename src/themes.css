@@ -1,0 +1,195 @@
+@font-face {
+  font-family: Inter;
+  src: url("./assets/fonts/Inter-Latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./assets/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: Newsreader;
+  src: url("./assets/fonts/Newsreader-Variable.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+/* 浮窗和设置小样使用同一份材质。主按钮用品牌原色，正文强调色单独保证可读性。 */
+:root, .theme-preview {
+  --sans: Geist, "ReadRay Sans SC", "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+  --display: var(--sans);
+  --mono: "Geist Mono", "ReadRay Sans SC", monospace;
+  --scheme: dark;
+  --ease: cubic-bezier(.2,.82,.18,1);
+  --ink: #eff6f4;
+  --title: #fcfbf6;
+  --muted: #a6b8c5;
+  --secondary: #b0c1ce;
+  --line: #d8ebff17;
+  --accent: #80e5cf;
+  --action: #84dfce;
+  --on-action: #112e30;
+  --error: #ffafa3;
+  --success: #8cddc0;
+  --base: #17242a;
+  --wall: radial-gradient(ellipse 70% 58% at 50% -4%, #46577540, transparent),
+    linear-gradient(156deg, #18232a 15%, #152027 58%, #132829);
+  --surface: radial-gradient(ellipse 75% 145% at 4% -40%, #669bae3d, transparent),
+    linear-gradient(157deg, #1c2b31, #172328 92%);
+  --panel: linear-gradient(107deg, #ffffff0b, #b8d7ff08);
+  --context: linear-gradient(105deg, #8ae6db0e, #a2caff07);
+  --edge: #ffffff21;
+  --rim: #ffffff32;
+  --elevation: 0 3px 9px -2px #0309154a, 0 1px 3px #050c1438, inset 0 1px #ffffff04;
+  --radius: 12px;
+  --panel-radius: 12px;
+  --control-radius: 7px;
+  --button: color-mix(in srgb, var(--ink) 6%, transparent);
+  --hover: color-mix(in srgb, var(--ink) 10%, transparent);
+  --tint: color-mix(in srgb, var(--accent) 10%, transparent);
+  --chip: color-mix(in srgb, var(--ink) 8%, transparent);
+  --field: color-mix(in srgb, var(--base) 70%, transparent);
+  --rule: color-mix(in srgb, var(--accent) 55%, transparent);
+  --sweep: #68baf3, #85ead3;
+  --inset-x: 20px;
+  --inset-y: 18px;
+  --gap: 11px;
+}
+[data-theme="linear"], [data-theme="notion"], [data-theme="raycast"] {
+  --sans: Inter, "ReadRay Sans SC", "Microsoft YaHei UI", sans-serif;
+}
+[data-theme="notion"], [data-theme="apple"] {
+  --scheme: light;
+  --error: #b43132;
+  --success: #127454;
+  --on-action: white;
+  --field: #fff;
+  --rim: var(--edge);
+  --secondary: var(--muted);
+  --title: var(--ink);
+}
+
+[data-theme="linear"] {
+  --ink: #e4e4e7;
+  --title: #fafafc;
+  --muted: #a0a1ab;
+  --secondary: #b9bac4;
+  --line: #26272b;
+  --accent: #a8afff;
+  --action: #5e6ad2;
+  --on-action: white;
+  --base: #08090a;
+  --wall: linear-gradient(180deg, #101114, #08090a);
+  --surface: linear-gradient(172deg, #191a1e, #141517 36%, #101113);
+  --panel: #141517;
+  --context: linear-gradient(112deg, #1f2028, #191a1f);
+  --edge: #303137;
+  --rim: #484950;
+  --elevation: none;
+  --radius: 10px;
+  --panel-radius: 8px;
+  --control-radius: 6px;
+  --sweep: #5e6ad2, #9ca5ff;
+  --gap: 10px;
+}
+[data-theme="notion"] {
+  --display: Newsreader, Georgia, "ReadRay Sans SC", serif;
+  --ink: #37352f;
+  --muted: #706e67;
+  --line: #e9e9e6;
+  --accent: #176eb6;
+  --action: #2383e2;
+  --base: #fff;
+  --wall: #fff;
+  --surface: #fff;
+  --panel: #f7f6f3;
+  --context: #f7f6f3;
+  --edge: #e2e1dc;
+  --elevation: 0 2px 7px #342d2314;
+  --radius: 10px;
+  --panel-radius: 7px;
+  --control-radius: 5px;
+  --chip: #f2f1ed;
+  --rule: #d5d2c9;
+  --sweep: #91c9ff, #2383e2;
+  --inset-x: 23px;
+  --gap: 13px;
+}
+[data-theme="apple"] {
+  --sans: -apple-system, "SF Pro Text", "Segoe UI Variable Text", Geist, "ReadRay Sans SC", sans-serif;
+  --display: -apple-system, "SF Pro Display", "Segoe UI Variable Display", Geist, "ReadRay Sans SC", sans-serif;
+  --ink: #1d1d1f;
+  --muted: #62626a;
+  --line: #e5e5ea;
+  --accent: #0066cc;
+  --action: #0071e3;
+  --base: #f5f5f7;
+  --wall: radial-gradient(ellipse 69% 46% at 21% 28%, #dfeaff, transparent),
+    radial-gradient(ellipse 52% 50% at 84% 23%, #f5e3f5, transparent), #f5f5f7;
+  --surface: var(--wall);
+  --panel: #ffffffeb;
+  --context: #ffffffdb;
+  --edge: #e5e5ea;
+  --rim: #fff;
+  --elevation: 0 3px 9px -2px #14152630, inset 0 1px #ffffffa8;
+  --radius: 22px;
+  --panel-radius: 17px;
+  --control-radius: 18px;
+  --field: #f5f5f7;
+  --chip: #ffffffbd;
+  --sweep: #77beff, #0071e3;
+  --gap: 10px;
+}
+[data-theme="raycast"] {
+  --ink: #f4f2f5;
+  --title: #fff;
+  --muted: #b4afbb;
+  --secondary: #c2bdc8;
+  --line: #ffffff18;
+  --accent: #ff8984;
+  --action: #ff6363;
+  --on-action: #280e12;
+  --base: #111113;
+  --wall: radial-gradient(ellipse 68% 66% at 15% -5%, #97373455, transparent),
+    radial-gradient(ellipse 72% 60% at 84% 32%, #632f8052, transparent), #111113;
+  --surface: radial-gradient(ellipse 80% 210px at 7% 0, #a63c3b40, transparent),
+    radial-gradient(ellipse 58% 240px at 95% 0, #5d35603d, transparent),
+    linear-gradient(#1c1c22f7, #16161bfc);
+  --panel: linear-gradient(120deg, #ffffff0b, #ffffff03), #1c1c22a6;
+  --context: #ffffff13;
+  --edge: #ffffff26;
+  --rim: #ffffff45;
+  --elevation: 0 3px 10px -2px #07050d65, inset 0 1px #ffffff09;
+  --radius: 14px;
+  --panel-radius: 11px;
+  --sweep: #ff6363, #ffb388;
+}
+[data-theme="readray"] { --display: Newsreader, Georgia, "ReadRay Sans SC", serif; }
+[data-theme="readray"] .result-heading h1 { font-size: 29px; font-weight: 520; letter-spacing: -.028em; }
+[data-theme="readray"] .brand h1 { font-family: Geist, sans-serif; }
+@media (prefers-color-scheme: light) {
+  [data-theme="readray"] {
+    --surface: radial-gradient(ellipse 75% 145% at 4% -40%, #99d7ca4a, transparent), #fcfbf6;
+    --ink: #15262a;
+    --title: #142e30;
+    --muted: #526265;
+    --secondary: #455c5a;
+    --accent: #087664;
+    --action: #087664;
+    --on-action: white;
+    --error: #ad3725;
+    --success: #0c6954;
+    --line: #1229241c;
+    --edge: #102c2a24;
+    --rim: #ffffff;
+    --base: #f6f5ef;
+    --wall: radial-gradient(ellipse at 0 0, #d7ede7, transparent 65%), #f6f5ef;
+    --panel: #ffffffa8;
+    --field: #fff;
+    --scheme: light;
+    --elevation: 0 4px 10px -3px #122d3444, inset 0 1px 0 white;
+  }
+}

@@ -1,282 +1,206 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { ExplanationResult } from "../explanationViewModel";
+import Icon, { type IconName } from "./Icon";
 
-type ExplanationResultContentProps = {
+import { Copy, LookupAction, Source, SourceTools, Speak, type Lookup, type Phrase } from "./ReadingTools";
+import type { ImageMode } from "../reading";
+import ImageTranslation from "./ImageTranslation";
+
+type Props = {
+  expanded?: boolean;
+  reading?: boolean;
+  openBlocks?: number[];
+  toggleBlock?: (index: number) => void;
+  toggle?: () => void;
+  lookup?: Lookup;
+  back?: () => void;
+  imageMode?: ImageMode;
+  pin?: ReactNode;
+  activity?: ReactNode;
   result: ExplanationResult;
   highlightText?: string;
-  variant?: "default" | "anchored";
 };
 
-function renderHighlightedText(text: string, highlightText?: string): ReactNode {
-  if (!highlightText) {
-    return text;
-  }
-
-  const start = text.toLocaleLowerCase().indexOf(highlightText.toLocaleLowerCase());
-  if (start === -1) {
-    return text;
-  }
-
+function highlight(text: string, term?: string): ReactNode {
+  if (!term) return text;
+  const start = text.toLowerCase().indexOf(term.toLowerCase());
+  if (start < 0) return text;
   return (
     <>
       {text.slice(0, start)}
-      <strong>{text.slice(start, start + highlightText.length)}</strong>
-      {text.slice(start + highlightText.length)}
+      <strong>{text.slice(start, start + term.length)}</strong>
+      {text.slice(start + term.length)}
     </>
   );
 }
 
-function BilingualText({
-  en,
-  zh,
-  highlightText,
-}: {
-  en: string;
-  zh?: string;
-  highlightText?: string;
-}) {
+function BilingualText({ en, zh, term }: { en: string; zh?: string; term?: string }) {
   return (
-    <div className="explanation-content__bilingual">
-      <p className="explanation-content__english">
-        {renderHighlightedText(en, highlightText)}
-      </p>
-      {zh ? <p className="explanation-content__chinese">{zh}</p> : null}
+    <div className="bilingual">
+      <p>{highlight(en, term)}</p>
+      {zh && <p className="gloss">{zh}</p>}
     </div>
   );
 }
 
-function KeyPoints({
-  items,
-}: {
-  items: Array<{ expression: string; meaning: string }>;
-}) {
-  if (items.length === 0) {
-    return null;
-  }
-
+function Section({ icon, title, children, tools }: { icon: IconName; title: string; children: ReactNode; tools?: ReactNode }) {
+  const heading = <h2><Icon name={icon} size={15} />{title}</h2>;
   return (
-    <section className="explanation-content__section">
-      <h2>关键表达</h2>
-      <div className="explanation-content__item-list">
-        {items.map((item) => (
-          <div className="explanation-content__item" key={item.expression}>
-            <strong>{item.expression}</strong>
-            <span>{item.meaning}</span>
-          </div>
-        ))}
-      </div>
+    <section className="supplement">
+      {tools ? <div className="reading-section">{heading}{tools}</div> : heading}
+      {children}
     </section>
   );
 }
 
-function Examples({
-  items,
-  highlightText,
-  compact = false,
-}: {
-  items: Array<{ en: string; zh: string }>;
-  highlightText?: string;
-  compact?: boolean;
-}) {
-  if (items.length === 0) {
-    return null;
-  }
-
+function Terms({ title, icon, items }: { title: string; icon: IconName; items: [string, string][] }) {
+  if (!items.length) return null;
   return (
-    <section
-      className={`explanation-content__section explanation-content__examples-section${
-        compact ? " is-compact" : ""
-      }`}
-    >
-      <h2>例句</h2>
-      <div className="explanation-content__examples">
-        {items.map((item) => (
-          <BilingualText
-            key={`${item.en}:${item.zh}`}
-            en={item.en}
-            zh={item.zh}
-            highlightText={highlightText}
-          />
+    <Section icon={icon} title={title}>
+      <dl className="terms">
+        {items.map(([term, meaning], index) => (
+          <div key={index}>
+            <dt>{term}</dt>
+            <dd>{meaning}</dd>
+          </div>
         ))}
-      </div>
-    </section>
+      </dl>
+    </Section>
   );
 }
 
-function ExplanationResultContent({
-  result,
-  highlightText,
-  variant = "default",
-}: ExplanationResultContentProps) {
-  if (result.kind === "word") {
-    const isAnchored = variant === "anchored";
+export function readingActions(result: ExplanationResult) {
+  const long = result.kind === "sentence" || result.kind === "paragraph";
+  const output = long ? result.translation || result.sourceText :
+    result.reverse ? result.learningTargetText :
+      result.contextMeaning || (result.kind === "word" ? result.basicMeanings.join("；") : result.basicMeaning);
+  const readSource = !result.targetLanguage || result.targetLanguage.startsWith("zh-");
+  const speechText = readSource ? (long ? result.sourceText : result.learningTargetText) : output;
+  return { output, speechText };
+}
 
+export default function ExplanationResultContent({
+  result, highlightText, expanded = true, toggle, lookup, back, imageMode, pin, reading = false,
+  openBlocks = [], toggleBlock, activity,
+}: Props) {
+  const [phrase, setPhrase] = useState<Phrase>();
+  const extract = imageMode === "extract";
+  const long = result.kind === "sentence" || result.kind === "paragraph";
+  const blocks = result.kind === "sentence" && imageMode === "translate" ? result.blocks : undefined;
+  const reader = reading && long && (expanded || extract || !!blocks?.length);
+  const label = imageMode ? "识别原文" : long ? "原文" : "详细释义";
+  const { output, speechText } = readingActions(result);
+
+  // Keep the same audio control mounted while changing the scroll layout.
+  const details = long ? [label, result.keyPoints.length && "关键表达", (result.kind === "sentence" ? result.explanation : result.summary) && "理解"] :
+    ["原文", result.kind === "word" && result.phrases.length && "常见搭配",
+      result.kind === "word" && result.nearMeanings.length && "近义辨析",
+      result.kind === "phrase" && result.composition && "结构", result.examples.length && "例句"];
+  const footer = activity ?? ((!extract || reader) && (
+    <div className="result-tools">
+      {back && <button className="tool return" title="返回原卡片 · Esc" onClick={back}><Icon name="back" />整句</button>}
+      {extract ? <SourceTools text={result.sourceText} /> : <>
+        <Speak text={speechText} />
+        <Copy text={output} label={blocks ? "复制完整译文" : "复制译文"} />
+      </>}
+      {reader && (expanded || extract) && lookup && <div className="reading-lookup">
+        <LookupAction phrase={phrase} text={result.sourceText} lookup={lookup} />
+      </div>}
+      {!extract && toggle && <button className="tool opener" onClick={toggle} aria-expanded={expanded}
+        title={expanded ? "收起详情" : "展开" + details.filter(Boolean).join("、")}>
+        {expanded ? "收起" : label}<Icon name="down" size={14} />
+      </button>}
+    </div>
+  ));
+
+  if (long) {
+    const sentence = result.kind === "sentence";
+    const note = sentence ? result.explanation : result.summary;
+    const original = <Source text={result.sourceText} lookup={lookup}
+      onPhrase={reader ? setPhrase : undefined} spokenInFooter={extract ? undefined : speechText} />;
+    const body = (
+      <div className="result-body" tabIndex={reader ? 0 : undefined} aria-label={reader ? "阅读内容" : undefined}>
+        {extract ? (reader ? original : <Section icon="lines" title={label}>{original}</Section>) : <>
+          {blocks && toggleBlock
+            ? <ImageTranslation blocks={blocks} language={result.targetLanguage} open={openBlocks} toggle={toggleBlock} />
+            : <p className="translation" lang={result.targetLanguage} aria-label="译文"
+                data-short={result.translation.length <= 48}>{result.translation}</p>}
+          {expanded && <>
+            <Section icon="lines" title={label}
+              tools={reader && <SourceTools text={result.sourceText} spokenInFooter={speechText} />}>
+              {original}
+            </Section>
+            <Terms title="关键表达" icon="link"
+              items={result.keyPoints.map(item => [item.expression, item.meaning])} />
+            {note && <Section icon="quote" title={sentence ? "理解" : "概括"}><p>{note}</p></Section>}
+          </>}
+        </>}
+      </div>
+    );
     return (
-      <div className="explanation-content is-word">
-        <header className="explanation-content__header">
-          <div className="explanation-content__title-line">
-            <h1>{result.headword}</h1>
-            {isAnchored && result.phonetic ? (
-              <span className="explanation-content__phonetic">
-                {result.phonetic}
-              </span>
-            ) : null}
-            {result.partOfSpeech ? <span>{result.partOfSpeech}</span> : null}
+      <div className={reader ? "explanation reader" : "explanation"}>
+        {reader ? <>
+          <div className="reading-head">
+            <h2><Icon name={extract ? "lines" : "translate"} />{extract ? label : "译文"}</h2>
+            {pin}
           </div>
-          {!isAnchored && result.phonetic ? (
-            <p className="explanation-content__phonetic">{result.phonetic}</p>
-          ) : null}
-        </header>
-
-        {result.contextMeaning ? (
-          <section className="explanation-content__primary explanation-content__context">
-            {!isAnchored ? <h2>当前语境</h2> : null}
-            <p>{result.contextMeaning}</p>
-          </section>
-        ) : null}
-
-        {result.sourceSentence ? (
-          <section className="explanation-content__section explanation-content__source-sentence">
-            {!isAnchored ? <h2>原句</h2> : null}
-            <BilingualText
-              en={result.sourceSentence}
-              zh={result.sourceSentenceZh}
-              highlightText={highlightText}
-            />
-          </section>
-        ) : null}
-
-        <section className="explanation-content__section explanation-content__basic-meanings">
-          {!isAnchored ? <h2>基础释义</h2> : null}
-          <p className="explanation-content__meanings">
-            {result.basicMeanings.join("；")}
-          </p>
-        </section>
-
-        {result.phrases.length > 0 ? (
-          <section className="explanation-content__section explanation-content__supporting">
-            <h2>常见搭配</h2>
-            <div className="explanation-content__item-list">
-              {result.phrases.map((item) => (
-                <div className="explanation-content__item" key={item.phrase}>
-                  <strong>{item.phrase}</strong>
-                  <span>{item.meaning}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-        ) : null}
-
-        {result.nearMeanings.length > 0 ? (
-          <section className="explanation-content__section explanation-content__supporting">
-            <h2>近义辨析</h2>
-            <div className="explanation-content__item-list">
-              {result.nearMeanings.map((item) => (
-                <div className="explanation-content__item" key={item.term}>
-                  <strong>{item.term}</strong>
-                  <span>{item.meaning}</span>
-                </div>
-              ))}
-            </div>
-          </section>
-        ) : null}
-
-        <Examples
-          items={result.examples}
-          highlightText={highlightText}
-          compact={isAnchored}
-        />
-        {!isAnchored && result.reviewHint ? (
-          <p className="explanation-content__note">{result.reviewHint}</p>
-        ) : null}
+          {body}
+        </> : <div className="result-top">{body}{pin}</div>}
+        {footer}
       </div>
     );
   }
 
-  if (result.kind === "phrase") {
-    return (
-      <div className="explanation-content is-phrase">
-        <header className="explanation-content__header">
-          <h1>{result.learningTargetText}</h1>
-        </header>
-        <section className="explanation-content__primary">
-          <h2>{result.contextMeaning ? "当前语境" : "整体含义"}</h2>
-          <p>{result.contextMeaning ?? result.basicMeaning}</p>
-        </section>
-        {result.contextMeaning ? (
-          <section className="explanation-content__section">
-            <h2>基础含义</h2>
-            <p>{result.basicMeaning}</p>
-          </section>
-        ) : null}
-        {result.sourceSentence ? (
-          <section className="explanation-content__section">
-            <h2>原句</h2>
-            <BilingualText
-              en={result.sourceSentence}
-              zh={result.sourceSentenceZh}
-              highlightText={highlightText}
-            />
-          </section>
-        ) : null}
-        {result.composition ? (
-          <section className="explanation-content__section">
-            <h2>结构</h2>
-            <p>{result.composition}</p>
-          </section>
-        ) : null}
-        <Examples items={result.examples} highlightText={highlightText} />
-        {result.reviewHint ? (
-          <p className="explanation-content__note">{result.reviewHint}</p>
-        ) : null}
-      </div>
-    );
-  }
-
-  if (result.kind === "sentence") {
-    return (
-      <div className="explanation-content is-sentence">
-        <section className="explanation-content__source">
-          <h2>原文</h2>
-          <p>{result.sourceText}</p>
-        </section>
-        <section className="explanation-content__translation">
-          <h1>翻译</h1>
-          <p>{result.translation}</p>
-        </section>
-        <KeyPoints items={result.keyPoints} />
-        {result.explanation ? (
-          <section className="explanation-content__section">
-            <h2>理解</h2>
-            <p>{result.explanation}</p>
-          </section>
-        ) : null}
-        {result.reviewHint ? (
-          <p className="explanation-content__note">{result.reviewHint}</p>
-        ) : null}
-      </div>
-    );
-  }
+  const word = result.kind === "word";
+  const title = word ? result.headword : result.learningTargetText;
+  const meanings = word ? result.basicMeanings : [result.basicMeaning];
+  const primary = result.contextMeaning || meanings.join("；");
+  const otherMeanings = result.contextMeaning
+    ? meanings.filter(meaning => meaning !== primary).join("；")
+    : "";
 
   return (
-    <div className="explanation-content is-paragraph">
-      <section className="explanation-content__source">
-        <h2>原文</h2>
-        <p>{result.sourceText}</p>
-      </section>
-      <section className="explanation-content__translation">
-        <h1>翻译</h1>
-        <p>{result.translation}</p>
-      </section>
-      <KeyPoints items={result.keyPoints} />
-      {result.summary ? (
-        <section className="explanation-content__section">
-          <h2>概括</h2>
-          <p>{result.summary}</p>
-        </section>
-      ) : null}
+    <div className="explanation">
+      <div className="result-top">
+        <header className="result-heading">
+          <h1>{title}</h1>
+          {word && result.phonetic && <span className="phonetic">{result.phonetic}</span>}
+          {word && result.partOfSpeech && <span className="part-of-speech">{result.partOfSpeech}</span>}
+        </header>
+        {pin}
+      </div>
+      <div className="result-body">
+        {primary !== title && <p className="primary-meaning" lang={result.reverse ? undefined : result.targetLanguage}>{primary}</p>}
+        {expanded && <>
+        {!lookup && result.sourceSentence && (
+          <div className="context">
+            <BilingualText en={result.sourceSentence} zh={result.sourceSentenceZh} term={highlightText} />
+          </div>
+        )}
+        {lookup && (!back || result.sourceSentence) && (
+          <Section icon="lines" title="原文">
+            <Source text={result.sourceSentence || result.sourceText} lookup={lookup} spokenInFooter={speechText} />
+          </Section>
+        )}
+        {lookup && result.sourceSentenceZh && <p className="gloss">{result.sourceSentenceZh}</p>}
+        {otherMeanings && otherMeanings !== title && <p className="meanings">{otherMeanings}</p>}
+        {word ? (
+          <>
+            <Terms title="常见搭配" icon="link" items={result.phrases.map(item => [item.phrase, item.meaning])} />
+            <Terms title="近义辨析" icon="compare" items={result.nearMeanings.map(item => [item.term, item.meaning])} />
+          </>
+        ) : result.composition && (
+          <Section icon="link" title="结构"><p>{result.composition}</p></Section>
+        )}
+        {result.examples.length > 0 && (
+          <Section icon="quote" title="例句">
+            {result.examples.map((item, index) =>
+              <BilingualText key={index} en={item.en} zh={item.zh} term={highlightText} />)}
+          </Section>
+        )}
+        </>}
+      </div>
+      {footer}
     </div>
   );
 }
-
-export default ExplanationResultContent;

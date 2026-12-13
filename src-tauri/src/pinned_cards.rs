@@ -1,8 +1,7 @@
-use crate::explanation::{validate_explanation_card, CaptureInput, ExplanationCard, SourceType};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use tauri::{LogicalPosition, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[cfg(target_os = "windows")]
 use windows::Win32::{
     Foundation::HWND,
@@ -12,26 +11,14 @@ use windows::Win32::{
 const INITIAL_OVERLAY_WINDOW_LABEL: &str = "overlay";
 const QUERY_OVERLAY_LABEL_PREFIX: &str = "overlay-query-";
 const PINNED_CARD_LIMIT: usize = 8;
-const OVERLAY_INPUT_WIDTH: f64 = 750.0;
-const OVERLAY_INPUT_HEIGHT: f64 = 58.0;
 const PINNED_CARD_CLOSE_DELAY_MS: u64 = 60;
 
 static QUERY_OVERLAY_COUNTER: AtomicU64 = AtomicU64::new(1);
 static ACTIVE_OVERLAY_LABEL: OnceLock<Mutex<String>> = OnceLock::new();
 static PINNED_CARDS: OnceLock<Mutex<HashMap<String, PinnedCardEntry>>> = OnceLock::new();
-static ACTIVE_PINNED_CARD_DRAG: OnceLock<Mutex<Option<ActivePinnedCardDrag>>> = OnceLock::new();
 
 struct PinnedCardEntry {
     source_window_hwnd: Option<usize>,
-}
-
-#[derive(Clone)]
-struct ActivePinnedCardDrag {
-    label: String,
-    pointer_x: f64,
-    pointer_y: f64,
-    window_x: f64,
-    window_y: f64,
 }
 
 fn tauri_err(error: impl std::fmt::Display) -> String {
@@ -44,10 +31,6 @@ fn active_overlay_label_state() -> &'static Mutex<String> {
 
 fn pinned_cards() -> &'static Mutex<HashMap<String, PinnedCardEntry>> {
     PINNED_CARDS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn active_pinned_card_drag() -> &'static Mutex<Option<ActivePinnedCardDrag>> {
-    ACTIVE_PINNED_CARD_DRAG.get_or_init(|| Mutex::new(None))
 }
 
 pub(crate) fn active_overlay_label() -> Result<String, String> {
@@ -151,28 +134,13 @@ pub(crate) fn restore_source_before_selection_capture(app: &tauri::AppHandle) ->
     false
 }
 
-fn validate_card(card: &ExplanationCard) -> Result<(), String> {
-    // ExplanationCard 已在模型响应进入应用时完成过一次权威校验。这里再次校验
-    // 前端回传的数据，但用原文作为非空上下文占位，避免合法的语境释义因为
-    // pin 命令没有携带原始 CaptureInput 而被误判为无上下文卡片。
-    let input = CaptureInput {
-        query_text: card.source_text().to_string(),
-        context_text: Some(card.source_text().to_string()),
-        source_type: SourceType::WindowsUia,
-        source_app: None,
-    };
-    validate_explanation_card(&input, card)
-        .map_err(|errors| format!("无法固定无效的解释卡片：{}", errors.join("；")))
-}
-
 #[tauri::command]
 pub(crate) async fn promote_overlay_to_pinned_card(
     window: WebviewWindow,
-    card: ExplanationCard,
-    source_window_hwnd: Option<usize>,
+    id: u64,
 ) -> Result<String, String> {
     ensure_active_overlay_window(&window)?;
-    validate_card(&card)?;
+    let source_window_hwnd = Some(crate::selection::source_hwnd(id)?);
 
     let pinned_label = window.label().to_string();
     let next_overlay_label = next_query_overlay_label();
@@ -202,8 +170,9 @@ pub(crate) async fn promote_overlay_to_pinned_card(
         WebviewUrl::App("index.html?view=overlay".into()),
     )
     .title("ReadRay Overlay")
-    .inner_size(OVERLAY_INPUT_WIDTH, OVERLAY_INPUT_HEIGHT)
-    .min_inner_size(680.0, OVERLAY_INPUT_HEIGHT)
+    .inner_size(430.0, 92.0)
+    .disable_drag_drop_handler()
+    .min_inner_size(120.0, 48.0)
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
@@ -223,9 +192,17 @@ pub(crate) async fn promote_overlay_to_pinned_card(
     {
         let mut active_label = active_overlay_label_state().lock().map_err(tauri_err)?;
         if active_label.as_str() != pinned_label {
+            drop(active_label);
             forget_pinned_card(&pinned_label);
             let _ = next_overlay.close();
             return Err("活动查询窗口已变化，本次固定已取消。".to_string());
+        }
+        if let Err(e) = crate::selection::pin(id, pinned_label.clone()) {
+            // Closing a WebView may synchronously reenter the window event handler.
+            drop(active_label);
+            forget_pinned_card(&pinned_label);
+            let _ = next_overlay.close();
+            return Err(e);
         }
         *active_label = next_overlay_label.clone();
     }
@@ -266,68 +243,12 @@ pub(crate) fn close_pinned_card(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) fn begin_pinned_card_drag(
-    window: WebviewWindow,
-    pointer_x: f64,
-    pointer_y: f64,
-) -> Result<(), String> {
-    ensure_pinned_card_window(&window)?;
-    let position = window.outer_position().map_err(tauri_err)?;
-    let scale_factor = window.scale_factor().map_err(tauri_err)?;
-    *active_pinned_card_drag().lock().map_err(tauri_err)? = Some(ActivePinnedCardDrag {
-        label: window.label().to_string(),
-        pointer_x,
-        pointer_y,
-        window_x: f64::from(position.x) / scale_factor,
-        window_y: f64::from(position.y) / scale_factor,
-    });
-    Ok(())
-}
-
-#[tauri::command]
-pub(crate) fn drag_pinned_card(
-    window: WebviewWindow,
-    pointer_x: f64,
-    pointer_y: f64,
-) -> Result<(), String> {
-    ensure_pinned_card_window(&window)?;
-    let active = active_pinned_card_drag().lock().map_err(tauri_err)?.clone();
-    let Some(active) = active.filter(|active| active.label == window.label()) else {
-        return Ok(());
-    };
-    window
-        .set_position(LogicalPosition::new(
-            active.window_x + pointer_x - active.pointer_x,
-            active.window_y + pointer_y - active.pointer_y,
-        ))
-        .map_err(tauri_err)
-}
-
-#[tauri::command]
-pub(crate) fn finish_pinned_card_drag(window: WebviewWindow) -> Result<(), String> {
-    ensure_pinned_card_window(&window)?;
-    let mut active = active_pinned_card_drag().lock().map_err(tauri_err)?;
-    if active
-        .as_ref()
-        .is_some_and(|active| active.label == window.label())
-    {
-        *active = None;
-    }
-    Ok(())
-}
-
 pub(crate) fn forget_pinned_card(label: &str) {
+    crate::selection::forget(label);
     if let Ok(mut cards) = pinned_cards().lock() {
         cards.remove(label);
     }
-    if let Ok(mut active) = active_pinned_card_drag().lock() {
-        if active.as_ref().is_some_and(|active| active.label == label) {
-            *active = None;
-        }
-    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

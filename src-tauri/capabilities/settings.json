@@ -1,0 +1,9 @@
+{
+  "identifier": "settings-titlebar",
+  "description": "仅设置窗口可通过自绘标题栏最小化和关闭自身",
+  "windows": ["settings"],
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-close"
+  ]
+}

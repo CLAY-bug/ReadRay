@@ -1,8 +1,8 @@
+use crate::language::{is_han, is_hangul, is_kana, TargetLanguage};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_QUERY_TEXT_LEN: usize = 4_096;
 pub(crate) const MAX_CONTEXT_TEXT_LEN: usize = 4_096;
-const MAX_SOURCE_APP_LEN: usize = 512;
 const MAX_SOURCE_TEXT_LEN: usize = 4_096;
 pub const MAX_LEARNING_TARGET_TEXT_LEN: usize = 4_096;
 const MAX_HEADWORD_LEN: usize = 160;
@@ -27,7 +27,6 @@ const MAX_KEY_POINT_LEN: usize = 600;
 const MAX_TRANSLATION_LEN: usize = 12_000;
 const MAX_EXPLANATION_LEN: usize = 1_600;
 const MAX_SUMMARY_LEN: usize = 1_000;
-const MAX_REVIEW_HINT_LEN: usize = 400;
 const PARAGRAPH_CHAR_THRESHOLD: usize = 320;
 const PARAGRAPH_WORD_THRESHOLD: usize = 55;
 const SENTENCE_WORD_THRESHOLD: usize = 8;
@@ -46,26 +45,26 @@ pub enum QueryType {
 pub enum QueryDirection {
     EnToZh,
     ZhToEn,
+    Multilingual(TargetLanguage),
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SourceType {
-    Manual,
-    Clipboard,
-    WindowsUia,
-    AppAdapter,
-    Ocr,
+impl QueryDirection {
+    pub fn target(self) -> TargetLanguage {
+        match self {
+            Self::EnToZh => TargetLanguage::ZhHans,
+            Self::ZhToEn => TargetLanguage::En,
+            Self::Multilingual(target) => target,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureInput {
+    #[serde(default)]
+    pub target_language: TargetLanguage,
     pub query_text: String,
     pub context_text: Option<String>,
-    pub source_type: SourceType,
-    #[serde(default)]
-    pub source_app: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -92,7 +91,6 @@ pub enum ExplanationCard {
         near_meanings: Vec<NearMeaningItem>,
         #[serde(default)]
         examples: Vec<ExampleItem>,
-        review_hint: Option<String>,
     },
     Phrase {
         source_text: String,
@@ -105,7 +103,6 @@ pub enum ExplanationCard {
         source_sentence_zh: Option<String>,
         #[serde(default)]
         examples: Vec<ExampleItem>,
-        review_hint: Option<String>,
     },
     Sentence {
         source_text: String,
@@ -115,7 +112,6 @@ pub enum ExplanationCard {
         #[serde(default)]
         key_points: Vec<KeyPointItem>,
         explanation: Option<String>,
-        review_hint: Option<String>,
     },
     Paragraph {
         source_text: String,
@@ -144,15 +140,6 @@ impl ExplanationCard {
             | Self::Phrase { source_text, .. }
             | Self::Sentence { source_text, .. }
             | Self::Paragraph { source_text, .. } => source_text,
-        }
-    }
-
-    pub(crate) fn set_source_text(&mut self, value: String) {
-        match self {
-            Self::Word { source_text, .. }
-            | Self::Phrase { source_text, .. }
-            | Self::Sentence { source_text, .. }
-            | Self::Paragraph { source_text, .. } => *source_text = value,
         }
     }
 
@@ -210,20 +197,35 @@ impl ExplanationCard {
     }
 }
 
-fn is_han(character: char) -> bool {
-    matches!(
-        character,
-        '\u{3400}'..='\u{4dbf}'
-            | '\u{4e00}'..='\u{9fff}'
-            | '\u{f900}'..='\u{faff}'
-            | '\u{20000}'..='\u{2ebef}'
-            | '\u{2f800}'..='\u{2fa1f}'
-            | '\u{30000}'..='\u{3134f}'
-    )
+fn has_other_script(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_alphabetic() && !c.is_ascii_alphabetic() && !is_han(c))
+}
+
+impl CaptureInput {
+    pub fn direction(&self) -> Result<QueryDirection, String> {
+        if self.target_language != TargetLanguage::Auto {
+            return Ok(QueryDirection::Multilingual(self.target_language));
+        }
+        let auto = determine_query_direction(&self.query_text)?;
+        // A kanji-only selection such as 犬 can belong to a Japanese sentence.
+        if auto == QueryDirection::ZhToEn
+            && self
+                .context_text
+                .as_deref()
+                .is_some_and(|context| context.chars().any(|c| is_kana(c) || is_hangul(c)))
+        {
+            return Ok(QueryDirection::Multilingual(TargetLanguage::ZhHans));
+        }
+        Ok(auto)
+    }
 }
 
 pub fn determine_query_direction(query_text: &str) -> Result<QueryDirection, String> {
     let value = query_text.trim();
+    if has_other_script(value) {
+        return Ok(QueryDirection::Multilingual(TargetLanguage::ZhHans));
+    }
     if value
         .chars()
         .any(|character| character.is_ascii_alphabetic())
@@ -233,10 +235,38 @@ pub fn determine_query_direction(query_text: &str) -> Result<QueryDirection, Str
     if value.chars().any(is_han) {
         return Ok(QueryDirection::ZhToEn);
     }
-    Err("captureInput.queryText 必须包含英文或中文文字，不能只有数字、符号或空白。".to_string())
+    Err("captureInput.queryText 必须包含可翻译的文字，不能只有数字、符号或空白。".to_string())
+}
+
+/// 只剥离单个英文词误选的外围标点。保留词内连字符、标识符和完整句子的标点。
+pub(crate) fn lookup_text(selection: &str) -> &str {
+    let text = selection.trim();
+    if text.chars().count() > MAX_QUERY_TEXT_LEN {
+        return text;
+    }
+    let token = text
+        .trim_start_matches(['“', '‘', '"', '(', '（', '「', '『'])
+        .trim_end_matches([
+            '”', '’', '"', ')', '）', '」', '』', '。', '，', '、', '！', '？', '：', '；', ',',
+            '!', '?', ':', ';',
+        ]);
+    let token = if token.ends_with('.') && !is_dotted_initialism(token) {
+        token.trim_end_matches('.')
+    } else {
+        token
+    };
+    if token.chars().any(|c| c.is_ascii_alphabetic())
+        && !token.chars().any(is_han)
+        && is_word_like(token)
+    {
+        token
+    } else {
+        text
+    }
 }
 
 pub fn normalize_english_learning_target(query_text: &str) -> Result<String, String> {
+    let query_text = lookup_text(query_text);
     if !query_text.chars().any(is_han) {
         let normalized = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
         validate_english_learning_target(&normalized)?;
@@ -408,12 +438,13 @@ pub fn classify_query_type(query_text: &str) -> Result<QueryType, String> {
         ));
     }
 
-    let direction = determine_query_direction(value)?;
+    determine_query_direction(value)?;
     let han_count = value.chars().filter(|character| is_han(*character)).count();
-    if direction == QueryDirection::ZhToEn && is_word_like(value) && han_count <= 4 {
-        return Ok(QueryType::Word);
-    }
-    if direction == QueryDirection::EnToZh && is_word_like(value) {
+    // Japanese and Chinese sentences can consist entirely of letters with no spaces.
+    let kana = value.chars().any(is_kana);
+    let compact = kana || han_count > 0 || value.chars().any(is_hangul);
+    let word_limit = if kana { 7 } else { 4 };
+    if is_word_like(lookup_text(value)) && (!compact || char_count <= word_limit) {
         return Ok(QueryType::Word);
     }
 
@@ -424,7 +455,7 @@ pub fn classify_query_type(query_text: &str) -> Result<QueryType, String> {
         .count();
     if value.contains(['\n', '\r'])
         || sentence_terminators >= 2
-        || (direction == QueryDirection::ZhToEn && char_count >= 120)
+        || (compact && char_count >= 120)
         || char_count >= PARAGRAPH_CHAR_THRESHOLD
         || word_count >= PARAGRAPH_WORD_THRESHOLD
     {
@@ -433,12 +464,99 @@ pub fn classify_query_type(query_text: &str) -> Result<QueryType, String> {
 
     if sentence_terminators == 1
         || word_count >= SENTENCE_WORD_THRESHOLD
-        || (direction == QueryDirection::ZhToEn && han_count >= 12)
+        || (han_count == 0 && has_english_copula(value))
+        || (compact && char_count >= 12)
     {
         return Ok(QueryType::Sentence);
     }
 
     Ok(QueryType::Phrase)
+}
+
+// 短帖常省略句号。限定动词两侧都有词时优先按整句翻译，避免把单独的 is 等当成句子。
+fn has_english_copula(text: &str) -> bool {
+    let mut words = text.split_whitespace().skip(1).peekable();
+    while let Some(word) = words.next() {
+        if words.peek().is_some()
+            && ["am", "is", "are", "was", "were"]
+                .iter()
+                .any(|verb| word.eq_ignore_ascii_case(verb))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// Remove only out-of-contract optional details. The main result still has to
+// pass the original validation (including non-empty meanings and context).
+pub(crate) fn trim_supplements(card: &mut ExplanationCard) {
+    fn limit(value: &mut Option<String>, max: usize) {
+        if value.as_ref().is_some_and(|v| v.chars().count() > max) {
+            *value = None;
+        }
+    }
+    let trim_examples = |examples: &mut Vec<ExampleItem>| {
+        examples.retain(|v| {
+            v.en.chars().count() <= MAX_EXAMPLE_EN_LEN && v.zh.chars().count() <= MAX_EXAMPLE_ZH_LEN
+        });
+        examples.truncate(MAX_EXAMPLES);
+    };
+    let trim_points = |points: &mut Vec<KeyPointItem>, max| {
+        points.retain(|v| {
+            v.expression.chars().count() <= MAX_PHRASE_TEXT_LEN
+                && v.meaning.chars().count() <= MAX_KEY_POINT_LEN
+        });
+        points.truncate(max);
+    };
+    match card {
+        ExplanationCard::Word {
+            part_of_speech,
+            phonetic,
+            phrases,
+            near_meanings,
+            examples,
+            ..
+        } => {
+            limit(part_of_speech, MAX_PART_OF_SPEECH_LEN);
+            limit(phonetic, MAX_PHONETIC_LEN);
+            phrases.retain(|v| {
+                v.phrase.chars().count() <= MAX_PHRASE_TEXT_LEN
+                    && v.meaning.chars().count() <= MAX_ITEM_MEANING_LEN
+            });
+            phrases.truncate(MAX_PHRASES);
+            near_meanings.retain(|v| {
+                v.term.chars().count() <= MAX_PHRASE_TEXT_LEN
+                    && v.meaning.chars().count() <= MAX_ITEM_MEANING_LEN
+            });
+            near_meanings.truncate(MAX_NEAR_MEANINGS);
+            trim_examples(examples);
+        }
+        ExplanationCard::Phrase {
+            examples,
+            composition,
+            ..
+        } => {
+            limit(composition, MAX_COMPOSITION_LEN);
+            trim_examples(examples);
+        }
+        ExplanationCard::Sentence {
+            key_points,
+            explanation,
+            ..
+        } => {
+            limit(explanation, MAX_EXPLANATION_LEN);
+            trim_points(key_points, MAX_SENTENCE_KEY_POINTS);
+        }
+        ExplanationCard::Paragraph {
+            key_points,
+            summary,
+            ..
+        } => {
+            limit(summary, MAX_SUMMARY_LEN);
+            trim_points(key_points, MAX_PARAGRAPH_KEY_POINTS);
+        }
+    }
 }
 
 pub fn validate_explanation_card(
@@ -472,7 +590,7 @@ pub fn validate_explanation_card(
             query_type_label(card.query_type())
         ));
     }
-    match determine_query_direction(&input.query_text) {
+    match input.direction() {
         Ok(QueryDirection::EnToZh) => match normalize_english_learning_target(&input.query_text) {
             Ok(expected) if card.learning_target_text() != expected => errors.push(
                 "explanationCard.learningTargetText 必须等于 Rust 本地规范化的英文查询。"
@@ -481,6 +599,11 @@ pub fn validate_explanation_card(
             Err(error) => errors.push(error),
             _ => {}
         },
+        Ok(QueryDirection::Multilingual(_)) => {
+            if card.learning_target_text() != input.query_text.trim() {
+                errors.push("多语种卡片必须保留查询原文。".into());
+            }
+        }
         Ok(QueryDirection::ZhToEn) => {
             if let Err(error) = validate_english_learning_target(card.learning_target_text()) {
                 errors.push(format!("explanationCard.{error}"));
@@ -505,7 +628,6 @@ pub fn validate_explanation_card(
             phrases,
             near_meanings,
             examples,
-            review_hint,
             ..
         } => {
             validate_required_text(&mut errors, "explanationCard.headword", headword);
@@ -545,12 +667,6 @@ pub fn validate_explanation_card(
             validate_phrase_items(&mut errors, phrases);
             validate_near_meaning_items(&mut errors, near_meanings);
             validate_examples(&mut errors, examples);
-            validate_optional_text_len(
-                &mut errors,
-                "explanationCard.reviewHint",
-                review_hint.as_deref(),
-                MAX_REVIEW_HINT_LEN,
-            );
         }
         ExplanationCard::Phrase {
             basic_meaning,
@@ -559,7 +675,6 @@ pub fn validate_explanation_card(
             source_sentence,
             source_sentence_zh,
             examples,
-            review_hint,
             ..
         } => {
             validate_required_text(&mut errors, "explanationCard.basicMeaning", basic_meaning);
@@ -583,18 +698,11 @@ pub fn validate_explanation_card(
                 MAX_COMPOSITION_LEN,
             );
             validate_examples(&mut errors, examples);
-            validate_optional_text_len(
-                &mut errors,
-                "explanationCard.reviewHint",
-                review_hint.as_deref(),
-                MAX_REVIEW_HINT_LEN,
-            );
         }
         ExplanationCard::Sentence {
             translation,
             key_points,
             explanation,
-            review_hint,
             ..
         } => {
             validate_required_text(&mut errors, "explanationCard.translation", translation);
@@ -615,12 +723,6 @@ pub fn validate_explanation_card(
                 "explanationCard.explanation",
                 explanation.as_deref(),
                 MAX_EXPLANATION_LEN,
-            );
-            validate_optional_text_len(
-                &mut errors,
-                "explanationCard.reviewHint",
-                review_hint.as_deref(),
-                MAX_REVIEW_HINT_LEN,
             );
         }
         ExplanationCard::Paragraph {
@@ -671,12 +773,6 @@ fn validate_capture_input(errors: &mut Vec<String>, input: &CaptureInput) -> Opt
         "captureInput.contextText",
         input.context_text.as_deref(),
         MAX_CONTEXT_TEXT_LEN,
-    );
-    validate_optional_text_len(
-        errors,
-        "captureInput.sourceApp",
-        input.source_app.as_deref(),
-        MAX_SOURCE_APP_LEN,
     );
 
     match classify_query_type(&input.query_text) {
@@ -732,6 +828,7 @@ fn validate_context_fields(
         );
     } else if source_sentence.is_some_and(|value| !is_primarily_chinese_source_sentence(value))
         && source_sentence_zh.is_none()
+        && !matches!(input.direction(), Ok(QueryDirection::Multilingual(_)))
     {
         errors.push(
             "非中文主导的 explanationCard.sourceSentence 必须同时提供 sourceSentenceZh。"
@@ -863,7 +960,7 @@ fn is_word_like(value: &str) -> bool {
 }
 
 pub(crate) fn is_context_sensitive_word(value: &str) -> bool {
-    let value = value.trim();
+    let value = lookup_text(value);
     if value.is_empty() || value.chars().any(char::is_whitespace) {
         return false;
     }
@@ -930,7 +1027,7 @@ fn is_dotted_initialism(value: &str) -> bool {
         })
 }
 
-fn query_type_label(query_type: QueryType) -> &'static str {
+pub(crate) fn query_type_label(query_type: QueryType) -> &'static str {
     match query_type {
         QueryType::Word => "word",
         QueryType::Phrase => "phrase",
@@ -993,10 +1090,9 @@ mod tests {
 
     fn input(query_text: &str, context_text: Option<&str>) -> CaptureInput {
         CaptureInput {
+            target_language: Default::default(),
             query_text: query_text.to_string(),
             context_text: context_text.map(str::to_string),
-            source_type: SourceType::WindowsUia,
-            source_app: None,
         }
     }
 
@@ -1023,7 +1119,6 @@ mod tests {
                 en: "The company entered a new market.".to_string(),
                 zh: "这家公司进入了一个新市场。".to_string(),
             }],
-            review_hint: Some("注意名词和动词用法。".to_string()),
         }
     }
 
@@ -1048,6 +1143,44 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn lookup_only_removes_punctuation_around_a_single_english_word() {
+        for (selection, expected) in [
+            ("round-trip。", "round-trip"),
+            ("round-trip.", "round-trip"),
+            ("“bridge”，", "bridge"),
+            ("node.js。", "node.js"),
+            ("C++，", "C++"),
+            ("C#！", "C#"),
+            (".NET.", ".NET"),
+            ("U.S.", "U.S."),
+            ("F.D.E.。", "F.D.E."),
+            ("don't", "don't"),
+        ] {
+            assert_eq!(lookup_text(selection), expected);
+            assert_eq!(classify_query_type(selection).unwrap(), QueryType::Word);
+            assert_eq!(
+                normalize_english_learning_target(selection).unwrap(),
+                expected
+            );
+        }
+        for selection in [
+            "We made a round-trip.",
+            "这是一次 round-trip。",
+            "你好。",
+            "42。",
+            "？！",
+        ] {
+            assert_eq!(lookup_text(selection), selection);
+        }
+        assert_eq!(
+            classify_query_type("We made a round-trip.").unwrap(),
+            QueryType::Sentence
+        );
+        let oversized = format!("{}。", "a".repeat(MAX_QUERY_TEXT_LEN));
+        assert!(classify_query_type(lookup_text(&oversized)).is_err());
     }
 
     #[test]
@@ -1108,6 +1241,41 @@ mod tests {
     }
 
     #[test]
+    fn short_english_clauses_do_not_need_a_final_period() {
+        for text in [
+            "this sidebar really is something else",
+            "I am ready",
+            "Those ARE great",
+            "it was fine",
+            "We were there",
+        ] {
+            assert_eq!(
+                classify_query_type(text).unwrap(),
+                QueryType::Sentence,
+                "{text}"
+            );
+        }
+        for text in [
+            "something else",
+            "in progress",
+            "as is",
+            "is available",
+            "a list of issues",
+        ] {
+            assert_eq!(
+                classify_query_type(text).unwrap(),
+                QueryType::Phrase,
+                "{text}"
+            );
+        }
+        assert_eq!(classify_query_type("is").unwrap(), QueryType::Word);
+        assert_eq!(
+            classify_query_type("I am here\nYou are there").unwrap(),
+            QueryType::Paragraph
+        );
+    }
+
+    #[test]
     fn chinese_query_types_use_local_character_boundaries() {
         assert_eq!(classify_query_type("界面").unwrap(), QueryType::Word);
         assert_eq!(
@@ -1139,7 +1307,6 @@ mod tests {
             phrases: vec![],
             near_meanings: vec![],
             examples: vec![],
-            review_hint: None,
         };
         assert!(validate_explanation_card(&input("界面", None), &card).is_ok());
         card.set_learning_target_text("界面".to_string());
@@ -1158,7 +1325,6 @@ mod tests {
             source_sentence: None,
             source_sentence_zh: None,
             examples: vec![],
-            review_hint: None,
         };
 
         assert!(validate_explanation_card(&input("in progress", None), &card).is_ok());
@@ -1174,7 +1340,6 @@ mod tests {
                 .to_string(),
             key_points: vec![],
             explanation: None,
-            review_hint: None,
         };
 
         assert!(query.chars().count() > 120);
@@ -1207,7 +1372,6 @@ mod tests {
             translation: String::new(),
             key_points: vec![],
             explanation: None,
-            review_hint: None,
         };
 
         let errors = validate_explanation_card(&input(query, None), &card).unwrap_err();

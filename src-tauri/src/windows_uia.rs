@@ -1,10 +1,8 @@
-use crate::explanation::{classify_query_type, is_context_sensitive_word, QueryType};
-use serde::{Deserialize, Serialize};
+use crate::explanation::{classify_query_type, is_context_sensitive_word, lookup_text, QueryType};
 use std::ffi::c_void;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, HWND, POINT, RPC_E_CHANGED_MODE};
+use std::time::Duration;
+use windows::Win32::Foundation::{POINT, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED, SAFEARRAY,
@@ -12,28 +10,22 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Ole::{
     SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
 };
-use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextPattern2, IUIAutomationTextRange, IUIAutomationTreeWalker,
     TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Document,
     TextUnit_Paragraph, UIA_TextPattern2Id, UIA_TextPatternId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
-const MAX_SELECTED_TEXT_CHARS: i32 = 4096;
+const MAX_SELECTED_TEXT_CHARS: i32 = crate::explanation::MAX_QUERY_TEXT_LEN as i32 + 1;
 const MAX_CONTEXT_TEXT_CHARS: i32 = 4096;
 const MAX_ANCESTOR_DEPTH: usize = 16;
 const MAX_RAW_VIEW_ELEMENTS: usize = 512;
 const MAX_RAW_VIEW_DEPTH: usize = 16;
-const UIA_CAPTURE_RETRY_DELAYS_MS: [u64; 2] = [40, 80];
+const UIA_CAPTURE_RETRY_DELAYS_MS: [u64; 2] = [30, 65];
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct ScreenRect {
     pub x: f64,
     pub y: f64,
@@ -41,86 +33,20 @@ pub struct ScreenRect {
     pub height: f64,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ForegroundDiagnostics {
-    pub hwnd: usize,
-    pub process_id: u32,
-    pub executable_path: Option<String>,
-    pub window_title: Option<String>,
-    pub focused_element_name: Option<String>,
-    pub focused_element_class_name: Option<String>,
-    pub focused_element_framework_id: Option<String>,
-    pub focused_element_control_type: Option<i32>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub struct WindowsUiaCapture {
-    pub ok: bool,
-    pub captured_at_unix_ms: u64,
-    pub completed_at_unix_ms: u64,
-    pub capture_phase: &'static str,
+    pub hwnd: usize,
+    pub editor: Option<Editor>,
     pub selected_text: Option<String>,
     pub context_text: Option<String>,
     pub minimal_context: Option<String>,
     pub anchor_rect: Option<ScreenRect>,
-    pub coordinate_space: &'static str,
-    pub foreground: ForegroundDiagnostics,
-    pub text_pattern: Option<&'static str>,
-    pub text_pattern_source: Option<String>,
-    pub selection_range_count: Option<i32>,
-    pub bounding_rectangle_count: usize,
-    pub uia_candidate_count: usize,
-    pub uia_text_pattern_candidate_count: usize,
-    pub diagnostics: Vec<String>,
-    pub error: Option<String>,
-}
-
-impl WindowsUiaCapture {
-    fn new() -> Self {
-        let captured_at_unix_ms = unix_time_ms();
-
-        Self {
-            ok: false,
-            captured_at_unix_ms,
-            completed_at_unix_ms: captured_at_unix_ms,
-            capture_phase: "beforeReadRayShowAndFocus",
-            selected_text: None,
-            context_text: None,
-            minimal_context: None,
-            anchor_rect: None,
-            coordinate_space: "physicalScreenPixels",
-            foreground: ForegroundDiagnostics::default(),
-            text_pattern: None,
-            text_pattern_source: None,
-            selection_range_count: None,
-            bounding_rectangle_count: 0,
-            uia_candidate_count: 0,
-            uia_text_pattern_candidate_count: 0,
-            diagnostics: Vec::new(),
-            error: None,
-        }
-    }
-
-    fn has_usable_selection(&self) -> bool {
-        self.ok
-            && self
-                .selected_text
-                .as_deref()
-                .is_some_and(|text| !text.trim().is_empty())
-            && self.anchor_rect.is_some()
-    }
+    pub(crate) had_range: bool,
 }
 
 enum TextPatternProvider {
     TextPattern2(IUIAutomationTextPattern2),
     TextPattern(IUIAutomationTextPattern),
-}
-
-struct ElementCandidate {
-    source: String,
-    element: IUIAutomationElement,
 }
 
 impl TextPatternProvider {
@@ -130,13 +56,6 @@ impl TextPatternProvider {
         match self {
             Self::TextPattern2(pattern) => unsafe { pattern.GetSelection() },
             Self::TextPattern(pattern) => unsafe { pattern.GetSelection() },
-        }
-    }
-
-    fn name(&self) -> &'static str {
-        match self {
-            Self::TextPattern2(_) => "TextPattern2",
-            Self::TextPattern(_) => "TextPattern",
         }
     }
 }
@@ -176,58 +95,52 @@ impl Drop for OwnedSafeArray {
     }
 }
 
-pub fn capture_foreground() -> WindowsUiaCapture {
-    let mut capture = WindowsUiaCapture::new();
-
-    if let Err(error) = unsafe { capture_foreground_inner(&mut capture) } {
-        capture.error = Some(error);
-    } else {
-        capture.ok = true;
-    }
-
-    capture.completed_at_unix_ms = unix_time_ms();
-    capture
+// Retry only missing selections. Some providers never expose a bounding box.
+// The caller checks both the foreground HWND and the shortcut generation.
+pub fn capture_foreground_with_retry(
+    hwnd: usize,
+    current: &dyn Fn() -> bool,
+) -> Option<WindowsUiaCapture> {
+    retry_selection(hwnd, current, thread::sleep, || {
+        let mut capture = WindowsUiaCapture::default();
+        let _ = unsafe { capture_foreground_inner(&mut capture, current) };
+        capture
+    })
 }
 
-pub fn capture_foreground_with_retry() -> WindowsUiaCapture {
-    let mut capture = capture_foreground();
-    let initial_foreground_hwnd = capture.foreground.hwnd;
-
-    if capture.has_usable_selection() {
-        return capture;
-    }
-
-    for delay_ms in UIA_CAPTURE_RETRY_DELAYS_MS {
-        thread::sleep(Duration::from_millis(delay_ms));
-        let retry = capture_foreground();
-
-        if initial_foreground_hwnd != 0
-            && retry.foreground.hwnd != 0
-            && retry.foreground.hwnd != initial_foreground_hwnd
-        {
-            capture
-                .diagnostics
-                .push("UIA 捕获重试期间前台窗口发生变化，已停止重试。".to_string());
-            break;
+fn retry_selection(
+    hwnd: usize,
+    current: &dyn Fn() -> bool,
+    mut pause: impl FnMut(Duration),
+    mut read: impl FnMut() -> WindowsUiaCapture,
+) -> Option<WindowsUiaCapture> {
+    let mut delays = UIA_CAPTURE_RETRY_DELAYS_MS.into_iter();
+    while current() {
+        let capture = read();
+        if capture.hwnd != hwnd || !current() {
+            return None;
         }
-
-        if retry.has_usable_selection() {
-            return retry;
+        if capture.selected_text.is_some() {
+            return Some(capture);
         }
-
-        capture = retry;
+        let Some(delay) = delays.next() else {
+            return Some(capture);
+        };
+        pause(Duration::from_millis(delay));
     }
-
-    capture
+    None
 }
 
-unsafe fn capture_foreground_inner(capture: &mut WindowsUiaCapture) -> Result<(), String> {
+unsafe fn capture_foreground_inner(
+    capture: &mut WindowsUiaCapture,
+    current: &dyn Fn() -> bool,
+) -> Result<(), String> {
     let foreground_window = unsafe { GetForegroundWindow() };
     if foreground_window.0.is_null() {
         return Err("没有可用的前台窗口。".to_string());
     }
 
-    capture.foreground = foreground_diagnostics(foreground_window);
+    capture.hwnd = foreground_window.0 as usize;
     let _com = unsafe { ComApartment::initialize()? };
     let automation: IUIAutomation = unsafe {
         CoCreateInstance(
@@ -241,231 +154,198 @@ unsafe fn capture_foreground_inner(capture: &mut WindowsUiaCapture) -> Result<()
         .or_else(|_| unsafe { automation.ElementFromHandle(foreground_window) })
         .map_err(|error| format!("无法取得前台焦点元素：{error}"))?;
 
-    fill_focused_element_diagnostics(&focused_element, &mut capture.foreground);
-
-    let mut candidates = unsafe {
-        collect_initial_candidates(
-            &automation,
-            foreground_window,
-            focused_element,
-            &mut capture.diagnostics,
-        )
-    };
-    if unsafe { try_candidates(&candidates, capture) } {
-        capture.uia_candidate_count = candidates.len();
+    if unsafe { focused_element.CurrentIsPassword() }.is_ok_and(|flag| flag.as_bool()) {
         return Ok(());
     }
-    if capture.uia_text_pattern_candidate_count > 0
-        && capture.selection_range_count.unwrap_or_default() > 0
+    // The common case needs neither ancestor walks nor a scan of the whole document.
+    if !current() || unsafe { try_candidates(std::slice::from_ref(&focused_element), capture) } {
+        return Ok(());
+    }
+    capture.editor = editor_identity(&focused_element, capture.hwnd);
+    let mut candidates = vec![focused_element];
+    let root = unsafe { automation.ElementFromHandle(foreground_window) }.ok();
+    if let Some(root) = &root {
+        push_unique_candidate(&automation, &mut candidates, root.clone());
+    }
+    let mut cursor = POINT::default();
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    if unsafe { GetCursorPos(&mut cursor) }.is_ok()
+        && unsafe { GetAncestor(WindowFromPoint(cursor), GA_ROOT) } == foreground_window
     {
-        capture.uia_candidate_count = candidates.len();
-        capture
-            .diagnostics
-            .push("UIA 浅层候选返回退化文本范围，判定当前无文本选区。".to_string());
+        if let Ok(element) = unsafe { automation.ElementFromPoint(cursor) } {
+            push_unique_candidate(&automation, &mut candidates, element);
+        }
+    }
+    if !current() || unsafe { try_candidates(&candidates[1..], capture) } {
         return Ok(());
     }
-
-    let initial_candidate_count = candidates.len();
-    unsafe {
-        collect_raw_view_candidates(
-            &automation,
-            foreground_window,
-            &mut candidates,
-            &mut capture.diagnostics,
-        )
-    };
-    if unsafe { try_candidates(&candidates[initial_candidate_count..], capture) } {
-        capture.uia_candidate_count = candidates.len();
-        return Ok(());
+    if let Ok(walker) = unsafe { automation.RawViewWalker() } {
+        let start = candidates.len();
+        for element in candidates.clone() {
+            if !current() {
+                return Ok(());
+            }
+            unsafe { collect_ancestors(&automation, &walker, &mut candidates, element) };
+        }
+        if unsafe { try_candidates(&candidates[start..], capture) } || capture.had_range {
+            return Ok(());
+        }
+        if let Some(root) = root {
+            // A raw tree is already a traversal, not a candidate set. Check each element
+            // as we encounter it and stop at the first selection, with one shared budget.
+            let mut remaining = MAX_RAW_VIEW_ELEMENTS.saturating_sub(candidates.len());
+            unsafe {
+                search_subtree(&walker, root, capture, 0, &mut remaining, current);
+            }
+        }
     }
-
-    capture.uia_candidate_count = candidates.len();
-    capture.diagnostics.push(format!(
-        "已检查 {} 个 UIA 候选，其中 {} 个支持 TextPattern；未取得非退化文本选区。",
-        capture.uia_candidate_count, capture.uia_text_pattern_candidate_count
-    ));
-
     Ok(())
 }
 
-unsafe fn collect_initial_candidates(
-    automation: &IUIAutomation,
-    foreground_window: HWND,
-    focused_element: IUIAutomationElement,
-    diagnostics: &mut Vec<String>,
-) -> Vec<ElementCandidate> {
-    let mut candidates = Vec::new();
-    push_unique_candidate(
-        automation,
-        &mut candidates,
-        "focused".to_string(),
-        focused_element.clone(),
-    );
-
-    let root = unsafe { automation.ElementFromHandle(foreground_window) }.ok();
-    if let Some(root) = root.as_ref() {
-        push_unique_candidate(
-            automation,
-            &mut candidates,
-            "foregroundRoot".to_string(),
-            root.clone(),
-        );
-    }
-
-    let mut cursor = POINT::default();
-    if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
-        if let Ok(element) = unsafe { automation.ElementFromPoint(cursor) } {
-            diagnostics.push(format!(
-                "ElementFromPoint({}, {})={}",
-                cursor.x,
-                cursor.y,
-                describe_element(&element)
-            ));
-            push_unique_candidate(
-                automation,
-                &mut candidates,
-                "cursorPoint".to_string(),
-                element,
-            );
-        }
-    }
-
-    let walker = match unsafe { automation.RawViewWalker() } {
-        Ok(walker) => walker,
-        Err(error) => {
-            diagnostics.push(format!("无法取得 UIA Raw View walker：{error}"));
-            return candidates;
-        }
-    };
-
-    let ancestor_seeds: Vec<(String, IUIAutomationElement)> = candidates
-        .iter()
-        .map(|candidate| (candidate.source.clone(), candidate.element.clone()))
-        .collect();
-    for (source, element) in ancestor_seeds {
-        unsafe { collect_ancestors(automation, &walker, &mut candidates, &source, element) };
-    }
-
-    candidates
+// Keep an identity, not the contents of an unselected input. Only native edits
+// which can be located again without shifting the user's focus are eligible.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Editor {
+    hwnd: usize,
+    process: i32,
+    root: usize,
 }
 
-unsafe fn collect_raw_view_candidates(
-    automation: &IUIAutomation,
-    foreground_window: HWND,
-    candidates: &mut Vec<ElementCandidate>,
-    diagnostics: &mut Vec<String>,
-) {
-    let root = match unsafe { automation.ElementFromHandle(foreground_window) } {
-        Ok(root) => root,
-        Err(error) => {
-            diagnostics.push(format!("无法取得 UIA 前台窗口根元素：{error}"));
-            return;
-        }
+fn editor_identity(element: &IUIAutomationElement, root: usize) -> Option<Editor> {
+    use windows::Win32::UI::{
+        Accessibility::UIA_EditControlTypeId,
+        WindowsAndMessaging::{GetAncestor, GA_ROOT},
     };
-    let walker = match unsafe { automation.RawViewWalker() } {
-        Ok(walker) => walker,
-        Err(error) => {
-            diagnostics.push(format!("无法取得 UIA Raw View walker：{error}"));
-            return;
+    unsafe {
+        if element.CurrentControlType().ok()? != UIA_EditControlTypeId
+            || element.CurrentIsPassword().ok()?.as_bool()
+        {
+            return None;
         }
-    };
-    let remaining = MAX_RAW_VIEW_ELEMENTS.saturating_sub(candidates.len());
-    unsafe { collect_raw_subtree(automation, &walker, candidates, root, 0, remaining) };
+        let hwnd = element.CurrentNativeWindowHandle().ok()?;
+        let process = element.CurrentProcessId().ok()?;
+        if hwnd.is_invalid()
+            || process as u32 == std::process::id()
+            || GetAncestor(hwnd, GA_ROOT).0 as usize != root
+        {
+            return None;
+        }
+        Some(Editor {
+            hwnd: hwnd.0 as usize,
+            process,
+            root,
+        })
+    }
 }
 
-unsafe fn try_candidates(candidates: &[ElementCandidate], capture: &mut WindowsUiaCapture) -> bool {
-    for candidate in candidates {
-        let Some(pattern) = text_pattern_from_element(&candidate.element) else {
-            continue;
-        };
-        capture.uia_text_pattern_candidate_count += 1;
-
-        match unsafe { try_capture_selection(&pattern, candidate, capture) } {
-            Ok(true) => return true,
-            Ok(false) => {}
-            Err(error) => capture.diagnostics.push(error),
+pub fn read_editor(target: Editor) -> Option<String> {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId},
+    };
+    unsafe {
+        let _com = ComApartment::initialize().ok()?;
+        let automation: IUIAutomation = CoCreateInstance(
+            &CUIAutomation8,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        )
+        .ok()?;
+        let element = automation
+            .ElementFromHandle(HWND(target.hwnd as *mut c_void))
+            .ok()?;
+        if editor_identity(&element, target.root)? != target {
+            return None;
         }
+        let value = element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()?;
+        if value.CurrentIsReadOnly().ok()?.as_bool() {
+            return None;
+        }
+        let text = value.CurrentValue().ok()?.to_string();
+        (!text.trim().is_empty() && text.chars().count() <= crate::explanation::MAX_QUERY_TEXT_LEN)
+            .then_some(text)
     }
+}
 
-    false
+unsafe fn try_candidates(
+    candidates: &[IUIAutomationElement],
+    capture: &mut WindowsUiaCapture,
+) -> bool {
+    candidates.iter().any(|element| {
+        text_pattern_from_element(element).is_some_and(|pattern| {
+            unsafe { try_capture_selection(&pattern, capture) }.unwrap_or(false)
+        })
+    })
 }
 
 unsafe fn collect_ancestors(
     automation: &IUIAutomation,
     walker: &IUIAutomationTreeWalker,
-    candidates: &mut Vec<ElementCandidate>,
-    source: &str,
+    candidates: &mut Vec<IUIAutomationElement>,
     mut element: IUIAutomationElement,
 ) {
-    for depth in 1..=MAX_ANCESTOR_DEPTH {
+    for _ in 1..=MAX_ANCESTOR_DEPTH {
         let Ok(parent) = (unsafe { walker.GetParentElement(&element) }) else {
             break;
         };
-        push_unique_candidate(
-            automation,
-            candidates,
-            format!("{source}.ancestor[{depth}]"),
-            parent.clone(),
-        );
+        push_unique_candidate(automation, candidates, parent.clone());
         element = parent;
     }
 }
 
-unsafe fn collect_raw_subtree(
-    automation: &IUIAutomation,
+unsafe fn search_subtree(
     walker: &IUIAutomationTreeWalker,
-    candidates: &mut Vec<ElementCandidate>,
     parent: IUIAutomationElement,
+    capture: &mut WindowsUiaCapture,
     depth: usize,
-    remaining: usize,
-) {
-    if depth >= MAX_RAW_VIEW_DEPTH || remaining == 0 {
-        return;
+    remaining: &mut usize,
+    current: &dyn Fn() -> bool,
+) -> bool {
+    if depth >= MAX_RAW_VIEW_DEPTH || *remaining == 0 || !current() {
+        return false;
     }
-
     let Ok(mut child) = (unsafe { walker.GetFirstChildElement(&parent) }) else {
-        return;
+        return false;
     };
-    let mut visited = 0usize;
-
-    loop {
-        if candidates.len() >= MAX_RAW_VIEW_ELEMENTS || visited >= remaining {
-            break;
+    while *remaining > 0 && current() {
+        *remaining -= 1;
+        if !unsafe { child.CurrentIsPassword() }.is_ok_and(|flag| flag.as_bool())
+            && (unsafe { try_candidates(std::slice::from_ref(&child), capture) }
+                || unsafe {
+                    search_subtree(
+                        walker,
+                        child.clone(),
+                        capture,
+                        depth + 1,
+                        remaining,
+                        current,
+                    )
+                })
+        {
+            return true;
         }
-        visited += 1;
-        let source = format!("rawView.depth[{}]", depth + 1);
-        push_unique_candidate(automation, candidates, source, child.clone());
-        unsafe {
-            collect_raw_subtree(
-                automation,
-                walker,
-                candidates,
-                child.clone(),
-                depth + 1,
-                remaining.saturating_sub(visited),
-            )
-        };
-
         let Ok(sibling) = (unsafe { walker.GetNextSiblingElement(&child) }) else {
             break;
         };
         child = sibling;
     }
+    false
 }
 
 fn push_unique_candidate(
     automation: &IUIAutomation,
-    candidates: &mut Vec<ElementCandidate>,
-    source: String,
+    candidates: &mut Vec<IUIAutomationElement>,
     element: IUIAutomationElement,
 ) {
     let duplicate = candidates.iter().any(|candidate| {
-        unsafe { automation.CompareElements(&candidate.element, &element) }
+        unsafe { automation.CompareElements(candidate, &element) }
             .map(|same| same.as_bool())
             .unwrap_or(false)
     });
     if !duplicate {
-        candidates.push(ElementCandidate { source, element });
+        candidates.push(element);
     }
 }
 
@@ -485,29 +365,11 @@ fn text_pattern_from_element(element: &IUIAutomationElement) -> Option<TextPatte
 
 unsafe fn try_capture_selection(
     pattern: &TextPatternProvider,
-    candidate: &ElementCandidate,
     capture: &mut WindowsUiaCapture,
 ) -> Result<bool, String> {
-    let selection = unsafe { pattern.selection() }.map_err(|error| {
-        format!(
-            "{} ({}) 读取 UIA 选区集合失败：{error}",
-            candidate.source,
-            describe_element(&candidate.element)
-        )
-    })?;
-    let selection_count = unsafe { selection.Length() }.map_err(|error| {
-        format!(
-            "{} ({}) 读取 UIA 选区数量失败：{error}",
-            candidate.source,
-            describe_element(&candidate.element)
-        )
-    })?;
-
-    if capture.selection_range_count.is_none() || selection_count > 0 {
-        capture.selection_range_count = Some(selection_count);
-        capture.text_pattern = Some(pattern.name());
-        capture.text_pattern_source = Some(candidate.source.clone());
-    }
+    let selection = unsafe { pattern.selection() }.map_err(crate::tauri_err)?;
+    let selection_count = unsafe { selection.Length() }.map_err(crate::tauri_err)?;
+    capture.had_range |= selection_count > 0;
     if selection_count <= 0 {
         return Ok(false);
     }
@@ -520,14 +382,18 @@ unsafe fn try_capture_selection(
         let range = unsafe { selection.GetElement(index) }
             .map_err(|error| format!("读取第 {index} 个 UIA 选区失败：{error}"))?;
         let selected_text = text_from_range(&range, MAX_SELECTED_TEXT_CHARS)?;
-        if !selected_text.is_empty() {
+        if !selected_text
+            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{fffc}'))
+            .is_empty()
+        {
             if context_text.is_none() {
-                let context = context_from_range(&range, selection_count == 1)?;
-                context_text = context.context_text;
-                minimal_context = context.minimal_context;
+                if let Ok(context) = context_from_range(&range, selection_count == 1) {
+                    context_text = context.context_text;
+                    minimal_context = context.minimal_context;
+                }
             }
             selected_parts.push(selected_text);
-            rectangles.extend(bounding_rectangles(&range)?);
+            rectangles.extend(bounding_rectangles(&range).unwrap_or_default());
         }
     }
 
@@ -535,106 +401,12 @@ unsafe fn try_capture_selection(
         return Ok(false);
     }
 
-    capture.text_pattern = Some(pattern.name());
-    capture.text_pattern_source = Some(candidate.source.clone());
-    capture.selection_range_count = Some(selection_count);
     capture.selected_text = Some(selected_parts.join("\n"));
     capture.context_text = context_text;
     capture.minimal_context = minimal_context;
-    capture.bounding_rectangle_count = rectangles.len();
     capture.anchor_rect = union_rectangles(&rectangles);
-    if capture.context_text.is_none() {
-        capture
-            .diagnostics
-            .push("已取得 selectedText，但未取得非空 Paragraph contextText。".to_string());
-    }
-    if capture.anchor_rect.is_none() {
-        capture
-            .diagnostics
-            .push("已取得 selectedText，但 UIA 未返回有效选区矩形。".to_string());
-    }
 
     Ok(true)
-}
-
-fn describe_element(element: &IUIAutomationElement) -> String {
-    let control_type = unsafe { element.CurrentControlType() }
-        .map(|value| value.0.to_string())
-        .unwrap_or_else(|_| "?".to_string());
-    let class_name = unsafe { element.CurrentClassName() }
-        .map(|value| truncate_diagnostic(&value.to_string()))
-        .unwrap_or_else(|_| "?".to_string());
-    let name = unsafe { element.CurrentName() }
-        .map(|value| truncate_diagnostic(&value.to_string()))
-        .unwrap_or_else(|_| "?".to_string());
-    format!("controlType={control_type}, class={class_name:?}, name={name:?}")
-}
-
-fn foreground_diagnostics(window: HWND) -> ForegroundDiagnostics {
-    let mut process_id = 0u32;
-    unsafe {
-        GetWindowThreadProcessId(window, Some(&mut process_id));
-    }
-
-    ForegroundDiagnostics {
-        hwnd: window.0 as usize,
-        process_id,
-        executable_path: process_executable_path(process_id),
-        window_title: window_title(window),
-        ..ForegroundDiagnostics::default()
-    }
-}
-
-fn fill_focused_element_diagnostics(
-    element: &IUIAutomationElement,
-    diagnostics: &mut ForegroundDiagnostics,
-) {
-    diagnostics.focused_element_name = unsafe { element.CurrentName() }
-        .ok()
-        .map(|value| truncate_diagnostic(&value.to_string()));
-    diagnostics.focused_element_class_name = unsafe { element.CurrentClassName() }
-        .ok()
-        .map(|value| truncate_diagnostic(&value.to_string()));
-    diagnostics.focused_element_framework_id = unsafe { element.CurrentFrameworkId() }
-        .ok()
-        .map(|value| truncate_diagnostic(&value.to_string()));
-    diagnostics.focused_element_control_type = unsafe { element.CurrentControlType() }
-        .ok()
-        .map(|value| value.0);
-}
-
-fn window_title(window: HWND) -> Option<String> {
-    let mut buffer = vec![0u16; 1024];
-    let length = unsafe { GetWindowTextW(window, &mut buffer) };
-    if length <= 0 {
-        return None;
-    }
-
-    Some(String::from_utf16_lossy(&buffer[..length as usize]))
-}
-
-fn process_executable_path(process_id: u32) -> Option<String> {
-    if process_id == 0 {
-        return None;
-    }
-
-    let process =
-        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }.ok()?;
-    let mut buffer = vec![0u16; 32_768];
-    let mut length = buffer.len() as u32;
-    let result = unsafe {
-        QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(buffer.as_mut_ptr()),
-            &mut length,
-        )
-    };
-    let _ = unsafe { CloseHandle(process) };
-
-    result
-        .ok()
-        .map(|_| String::from_utf16_lossy(&buffer[..length as usize]))
 }
 
 fn text_from_range(range: &IUIAutomationTextRange, max_chars: i32) -> Result<String, String> {
@@ -779,11 +551,18 @@ fn derive_minimal_context(
             let Ok(sentence_start) = last_reliable_sentence_boundary(&prefix) else {
                 return Some(paragraph);
             };
-            let Ok(sentence_end) = first_reliable_sentence_boundary(&suffix) else {
-                return Some(paragraph);
-            };
             let prefix_part = &prefix[sentence_start.unwrap_or(0)..];
-            let suffix_part = &suffix[..sentence_end.unwrap_or(suffix.len())];
+            // 若选区已经包含句末标点，不再向右取下一句。词内的点（如 node.js）不算句末。
+            let lookup = lookup_text(&selected);
+            let (_, trailing) = selected.split_once(lookup).unwrap_or_default();
+            let suffix_part = if trailing.contains(['。', '！', '？', '.', '!', '?']) {
+                ""
+            } else {
+                let Ok(end) = first_reliable_sentence_boundary(&suffix) else {
+                    return Some(paragraph);
+                };
+                &suffix[..end.unwrap_or(suffix.len())]
+            };
             let sentence = clean_model_context(&format!("{prefix_part}{selected}{suffix_part}"));
             if sentence.contains(&selected) {
                 Some(sentence)
@@ -1030,18 +809,6 @@ fn normalize_text(text: &str) -> String {
     text.replace("\r\n", "\n").trim().to_string()
 }
 
-fn truncate_diagnostic(text: &str) -> String {
-    const MAX_DIAGNOSTIC_CHARS: usize = 240;
-
-    let mut characters = text.chars();
-    let prefix: String = characters.by_ref().take(MAX_DIAGNOSTIC_CHARS).collect();
-    if characters.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
-    }
-}
-
 fn is_valid_rect(rect: &ScreenRect) -> bool {
     rect.x.is_finite()
         && rect.y.is_finite()
@@ -1073,32 +840,98 @@ fn union_rectangles(rectangles: &[ScreenRect]) -> Option<ScreenRect> {
     })
 }
 
-fn unix_time_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         clean_model_context, derive_minimal_context, normalize_text, reliable_previous_sentence,
-        truncate_diagnostic, union_rectangles, ScreenRect,
+        union_rectangles, ScreenRect,
     };
+
+    use super::{retry_selection, WindowsUiaCapture};
+
+    #[test]
+    fn missing_geometry_never_delays_a_valid_selection() {
+        let read = retry_selection(
+            13,
+            &|| true,
+            |_| panic!("unexpected retry"),
+            || WindowsUiaCapture {
+                hwnd: 13,
+                selected_text: Some("round-trip".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(read.anchor_rect.is_none());
+        assert_eq!(read.selected_text.as_deref(), Some("round-trip"));
+    }
+
+    #[test]
+    fn delayed_selection_is_bounded_and_cannot_follow_a_window_change() {
+        let mut attempts = 0;
+        let mut pauses = vec![];
+        let read = retry_selection(
+            7,
+            &|| true,
+            |delay| pauses.push(delay.as_millis()),
+            || {
+                attempts += 1;
+                WindowsUiaCapture {
+                    hwnd: 7,
+                    selected_text: (attempts == 3).then(|| "read".to_owned()),
+                    ..Default::default()
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(read.selected_text.as_deref(), Some("read"));
+        assert_eq!(pauses, [30, 65]);
+        attempts = 0;
+        let empty = retry_selection(
+            7,
+            &|| true,
+            |_| {},
+            || {
+                attempts += 1;
+                WindowsUiaCapture {
+                    hwnd: 7,
+                    ..Default::default()
+                }
+            },
+        )
+        .unwrap();
+        assert!(empty.selected_text.is_none());
+        assert_eq!(attempts, 3);
+        assert!(retry_selection(
+            7,
+            &|| true,
+            |_| panic!(),
+            || WindowsUiaCapture {
+                hwnd: 8,
+                selected_text: Some("other app".into()),
+                ..Default::default()
+            }
+        )
+        .is_none());
+        let cancelled = std::cell::Cell::new(false);
+        assert!(retry_selection(
+            7,
+            &|| !cancelled.get(),
+            |_| cancelled.set(true),
+            || {
+                assert!(!cancelled.get());
+                WindowsUiaCapture {
+                    hwnd: 7,
+                    ..Default::default()
+                }
+            }
+        )
+        .is_none());
+    }
 
     #[test]
     fn normalizes_uia_text() {
         assert_eq!(normalize_text("  first\r\nsecond  "), "first\nsecond");
-    }
-
-    #[test]
-    fn truncates_large_diagnostic_fields() {
-        let input = "a".repeat(241);
-        let result = truncate_diagnostic(&input);
-
-        assert_eq!(result.chars().count(), 241);
-        assert!(result.ends_with('…'));
     }
 
     #[test]
@@ -1150,6 +983,20 @@ mod tests {
             phrase.as_deref(),
             Some("The migration is still in progress!")
         );
+    }
+
+    #[test]
+    fn round_trip_selection_keeps_its_own_sentence_but_not_the_next_one() {
+        let prefix = "前一句。更麻烦的是每做一步都要走一次完整的 LLM ";
+        let expected = "更麻烦的是每做一步都要走一次完整的 LLM round-trip。";
+        let paragraph = format!("{prefix}round-trip。填写一个带下拉框的表单。");
+        for (selection, suffix) in [
+            ("round-trip", "。填写一个带下拉框的表单。"),
+            ("round-trip。", "填写一个带下拉框的表单。"),
+        ] {
+            let context = derive_minimal_context(selection, &paragraph, prefix, suffix, true);
+            assert_eq!(context.as_deref(), Some(expected), "{selection}");
+        }
     }
 
     #[test]

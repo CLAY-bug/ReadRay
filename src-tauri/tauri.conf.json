@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ReadRay",
+  "productName": "ReadRay Focus",
   "version": "0.1.1",
-  "identifier": "com.readray.app",
+  "identifier": "com.readray.focus",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,31 +12,14 @@
   "app": {
     "windows": [
       {
-        "label": "main",
-        "title": "ReadRay",
-        "url": "index.html?view=main",
-        "width": 1040,
-        "height": 700,
-        "minWidth": 480,
-        "minHeight": 600,
-        "center": true,
-        "decorations": false,
-        "transparent": true,
-        "backgroundColor": "#f2f1ed",
-        "alwaysOnTop": false,
-        "resizable": true,
-        "skipTaskbar": false,
-        "shadow": true,
-        "visible": false
-      },
-      {
         "label": "overlay",
-        "title": "ReadRay Overlay",
-        "url": "index.html",
-        "width": 750,
-        "height": 58,
-        "minWidth": 680,
-        "minHeight": 58,
+        "title": "ReadRay · 划词翻译",
+        "url": "index.html?view=overlay",
+        "width": 430,
+        "height": 92,
+        "dragDropEnabled": false,
+        "minWidth": 120,
+        "minHeight": 48,
         "center": true,
         "decorations": false,
         "transparent": true,
@@ -48,21 +31,22 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "createUpdaterArtifacts": true,
+    "targets": [
+      "nsis"
+    ],
     "publisher": "CLAY-bug",
     "homepage": "https://github.com/CLAY-bug/ReadRay",
     "copyright": "Copyright © 2026 CLAY-bug",
     "license": "MIT",
     "licenseFile": "../LICENSE",
-    "category": "Education",
-    "shortDescription": "Windows-first local-first AI English learning agent",
-    "longDescription": "ReadRay turns real reading, writing and conversations into contextual English learning, traceable memory and review on Windows.",
+    "category": "Utility",
+    "shortDescription": "Windows 划词翻译",
+    "longDescription": "在选区旁查看中英翻译与语境解释。",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -77,20 +61,15 @@
       },
       "nsis": {
         "installMode": "currentUser",
-        "languages": ["SimpChinese", "English"],
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
         "displayLanguageSelector": false,
-        "startMenuFolder": "ReadRay",
+        "startMenuFolder": "ReadRay Focus",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico"
       }
-    }
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ5REZBMTQ4RjMxOTEyQ0MKUldUTUVobnpTS0hmMlh4M3FMZlpscDJzUFZaYUNSV3RXZ1dHV3hqOEs5OTBDbU1TODdhR0owLzMK",
-      "endpoints": [
-        "https://github.com/CLAY-bug/ReadRay/releases/latest/download/latest.json"
-      ]
     }
   }
 }

@@ -7,7 +7,12 @@ import type {
 } from "./types/explanation";
 import { sourceSentenceForDisplay } from "./sourceSentenceDisplay";
 
+import type { ResolvedLanguage } from "./language";
+import type { ImageBlock } from "./reading";
+
 type SharedResult = {
+  targetLanguage?: ResolvedLanguage;
+  reverse?: boolean;
   sourceText: string;
   learningTargetText: string;
 };
@@ -24,7 +29,6 @@ export type WordExplanationResult = SharedResult & {
   phrases: PhraseItem[];
   nearMeanings: NearMeaningItem[];
   examples: ExampleItem[];
-  reviewHint?: string;
 };
 
 export type PhraseExplanationResult = SharedResult & {
@@ -35,15 +39,14 @@ export type PhraseExplanationResult = SharedResult & {
   sourceSentence?: string;
   sourceSentenceZh?: string;
   examples: ExampleItem[];
-  reviewHint?: string;
 };
 
 export type SentenceExplanationResult = SharedResult & {
   kind: "sentence";
+  blocks?: ImageBlock[];
   translation: string;
   keyPoints: KeyPointItem[];
   explanation?: string;
-  reviewHint?: string;
 };
 
 export type ParagraphExplanationResult = SharedResult & {
@@ -84,7 +87,6 @@ export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
         phrases: card.phrases,
         nearMeanings: card.nearMeanings,
         examples: card.examples,
-        reviewHint: optionalText(card.reviewHint),
       };
     }
     case "phrase": {
@@ -101,7 +103,6 @@ export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
         composition: optionalText(card.composition),
         ...sourceSentence,
         examples: card.examples,
-        reviewHint: optionalText(card.reviewHint),
       };
     }
     case "sentence":
@@ -112,7 +113,6 @@ export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
         translation: card.translation,
         keyPoints: card.keyPoints,
         explanation: optionalText(card.explanation),
-        reviewHint: optionalText(card.reviewHint),
       };
     case "paragraph":
       return {
@@ -129,12 +129,21 @@ export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
 export function preferredAnchoredWidth(result: ExplanationResult) {
   switch (result.kind) {
     case "word":
-      return 500;
+      return 344;
     case "phrase":
-      return 540;
+      return 364;
     case "sentence":
-      return 640;
+      if (result.blocks?.some(b => b.type === "table")) return 520;
+      if (result.blocks?.length) return result.translation.length > 72 ? 466 : 396;
+      return result.translation.length > 90 ? 466 : 364;
     case "paragraph":
-      return 700;
+      return 520;
   }
+}
+
+// Short sentences keep their original layout even when they have many notes.
+export function readingCandidate(result: ExplanationResult, expanded: boolean, extract: boolean) {
+  if (result.kind === "sentence" && result.blocks?.length && !extract) return true;
+  if ((!expanded && !extract) || (result.kind !== "sentence" && result.kind !== "paragraph")) return false;
+  return [result.sourceText, result.translation].some(text => text.length > 48 || text.split("\n").length >= 4);
 }
