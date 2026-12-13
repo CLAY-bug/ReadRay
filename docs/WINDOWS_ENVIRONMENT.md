@@ -18,7 +18,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 
 ## 启动与隔离
 
-获得桌面操作授权后，可用 `& $pnpm tauri dev` 启动开发版。Vite 端口为 1420。启动前检查同名进程、端口及 Cargo 构建锁，保留旧版运行实例和数据。仅运行 Vite 无法使用 Windows 取词和凭据命令。
+用 `& $pnpm tauri dev` 启动开发版。启动前检查现有 ReadRay 实例、Vite 端口 1420 和 Cargo 构建锁，避免中断正在使用的实例。仅运行 Vite 无法验证 Windows 取词、全局快捷键和凭据命令。
 
 - 应用标识为 `com.readray.focus`。配置文件在 `%APPDATA%\com.readray.focus\shortcut.json`。凭据使用 `ReadRayFocus/` 前缀。
 - 开发构建可从项目根目录的 `.env` 读取 `DEEPSEEK_API_KEY` 与 `DEEPSEEK_MODEL`。系统凭据优先。清除后禁用环境密钥回退。
