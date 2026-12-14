@@ -648,7 +648,6 @@ kbd {
 .preview-head, .preview-foot { justify-content: space-between; gap: 8px; }
 .preview-foot { flex-wrap: wrap; }
 .preview-title { font-size: 13px; font-weight: 540; gap: 8px; padding-left: 2px; }
-.preview-title .fold { background: linear-gradient(56deg,#ffd8b4 34%,#fff4df 35% 55%,#ffac94 56%); }
 .preview-modes {
   --item-width: 56px;
   position: relative;

@@ -349,12 +349,10 @@ button:active:enabled { filter: brightness(.88); }
 button:enabled:active { transform: translateY(1px); }
 .fold {
   display: inline-block;
-  width: 12px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   flex: none;
-  background: linear-gradient(56deg,#11ab92 34%,#72d8bd 35% 55%,#259883 56%);
-  clip-path: polygon(0 0,100% 18%,48% 43%,100% 100%,0 83%);
-  border-radius: 2px;
+  background: url("/branding/readray-startup-icon.png") center / contain no-repeat;
 }
 .result-tools, .source-actions, .photo-options, .compose-title, .launcher, .waiting {
   display: flex;
@@ -466,7 +464,6 @@ button:enabled:active { transform: translateY(1px); }
 }
 .launcher { height: 50px; justify-content: center; gap: 4px; }
 .launcher .tool { color: var(--ink); border-radius: 18px; }
-.launcher .fold { margin-right: 4px; }
 .waiting {
   height: 44px; justify-content: center; gap: 10px;
   font-size: 14px; white-space: nowrap; padding-left: 12px; color: var(--secondary);
