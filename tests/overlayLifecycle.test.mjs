@@ -147,6 +147,48 @@ test("单词首屏和复制共用一个直接译义，保留语境辨义和必�
   assert.equal(readingActions(market).output, "市场");
 });
 
+test("短语首屏与复制只用选区译文，展开后保留整句双语和结构", async () => {
+  const { readingActions } = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+  for (const [sourceText, basicMeaning, contextMeaning] of [
+    ["might just be", "可能就是", "在这句话中表示“下一份作业可能就是一段视频”，即用视频交作业。"],
+    ["are doing with", "正在用……做", "在上下文中表示“同学们正在用新工具做什么”。"],
+    ["be a video", "是一段视频", "在上下文中表示下一份作业可能是一段视频。"],
+    ["actually feeling the speed differences", "确实感受到了速度差异", "在新版编辑器中，我确实感受到了速度差异"],
+  ]) {
+    const sourceSentence = 'The selection was "' + sourceText + '".';
+    const sourceSentenceZh = "这里是完整原句的译文。";
+    const result = mapExplanationCard({ queryType:"phrase", sourceText, learningTargetText:sourceText,
+      basicMeaning, contextMeaning, sourceSentence, sourceSentenceZh, composition:"短语结构", examples:[] });
+    const display = expanded => renderToStaticMarkup(createElement(Content, { result, expanded, lookup: () => {} }));
+    const compact = display(false);
+    assert.equal(compact.match(/class="primary-meaning"[^>]*>([^<]+)/)?.[1], basicMeaning);
+    assert.deepEqual(readingActions(result), {output:basicMeaning, speechText:sourceText});
+    assert.doesNotMatch(compact, /完整原句|短语结构/);
+    const full = display(true);
+    assert.match(full, /selection.*完整原句.*短语结构/);
+    assert.doesNotMatch(full, /在上下文中表示|在这句话中表示|新版编辑器|class="meanings"/);
+    assert.equal(full.split(basicMeaning).length, 2);
+  }
+});
+
+test("短语和短句去掉模型引导语，保留原本就谈论语境的译文和句内限定", async () => {
+  const { readingActions } = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+  for (const [queryType, sourceText, value, expected] of [
+    ["phrase", "take off", "在上下文中表示“起飞”。", "起飞"],
+    ["phrase", "take off", "脱下", "脱下"],
+    ["sentence", "the difference is clear", "在这句话中表示“差别很明显”。", "差别很明显"],
+    ["sentence", "It means a pause here.", "这里表示暂停。", "这里表示暂停。"],
+    ["sentence", "Prices rose (excluding tax), not fell.", "价格（不含税）上涨了，而非下跌。", "价格（不含税）上涨了，而非下跌。"],
+  ]) {
+    const result = mapExplanationCard({queryType, sourceText, learningTargetText:sourceText,
+      basicMeaning: value, translation:value, keyPoints:[], examples:[]});
+    assert.equal(readingActions(result).output, expected);
+    const compact = renderToStaticMarkup(createElement(Content, {result, expanded:false}));
+    assert.ok(compact.includes(expected));
+    if (value !== expected) assert.ok(!compact.includes(value));
+  }
+});
+
 test("短语与长文本优先显示译文，原文按纯文本渲染", () => {
   assert.match(render({
     queryType: "phrase", sourceText: "in progress", learningTargetText: "in progress",

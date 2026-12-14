@@ -96,8 +96,8 @@ pub enum ExplanationCard {
         source_text: String,
         #[serde(default)]
         learning_target_text: String,
+        // 短语只有一份根据上下文选定的译文。整句双语信息仅用于详情。
         basic_meaning: String,
-        context_meaning: Option<String>,
         composition: Option<String>,
         source_sentence: Option<String>,
         source_sentence_zh: Option<String>,
@@ -670,7 +670,6 @@ pub fn validate_explanation_card(
         }
         ExplanationCard::Phrase {
             basic_meaning,
-            context_meaning,
             composition,
             source_sentence,
             source_sentence_zh,
@@ -687,7 +686,7 @@ pub fn validate_explanation_card(
             validate_context_fields(
                 &mut errors,
                 input,
-                context_meaning.as_deref(),
+                None,
                 source_sentence.as_deref(),
                 source_sentence_zh.as_deref(),
             );
@@ -1320,7 +1319,6 @@ mod tests {
             source_text: "in progress".to_string(),
             learning_target_text: "in progress".to_string(),
             basic_meaning: "正在进行中".to_string(),
-            context_meaning: None,
             composition: Some("介词短语，常作表语。".to_string()),
             source_sentence: None,
             source_sentence_zh: None,

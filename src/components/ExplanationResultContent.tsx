@@ -85,7 +85,7 @@ function Details({ open, children }: { open: boolean; children: ReactNode }) {
 }
 
 function primaryMeaning(result: Extract<ExplanationResult, {kind: "word" | "phrase"}>) {
-  return result.contextMeaning || (result.kind === "word" ? result.basicMeanings[0] : result.basicMeaning);
+  return result.kind === "word" ? result.contextMeaning || result.basicMeanings[0] : result.basicMeaning;
 }
 
 export function readingActions(result: ExplanationResult) {
@@ -193,9 +193,8 @@ export default function ExplanationResultContent({
 
   const word = result.kind === "word";
   const title = word ? result.headword : result.learningTargetText;
-  const meanings = word ? result.basicMeanings : [result.basicMeaning];
   const primary = primaryMeaning(result);
-  const otherMeanings = meanings.filter(meaning => meaning !== primary).join("；");
+  const otherMeanings = word && result.basicMeanings.filter(meaning => meaning !== primary).join("；");
 
   return (
     <div className="explanation">

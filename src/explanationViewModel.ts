@@ -34,7 +34,6 @@ export type WordExplanationResult = SharedResult & {
 export type PhraseExplanationResult = SharedResult & {
   kind: "phrase";
   basicMeaning: string;
-  contextMeaning?: string;
   composition?: string;
   sourceSentence?: string;
   sourceSentenceZh?: string;
@@ -69,6 +68,15 @@ function optionalText(value?: string | null) {
 
 // 只去掉明确的讲解套话。保留术语限定、缩写和完整译名，不按字数截断。
 const contextIntro = /^(?:该词|这个词)?在?(?:这里|此处|句中|文中|(?:本句|该句|此句|这句话)中?|(?:当前|此|该)?(?:上下文|语境)[中下])[，,]?\s*(?:的意思是|是指|意为|指的是|表示|指|译为|可译为)\s*[：:]?\s*/u;
+
+// 短语和短句只去掉模型额外加在译文前的引导语，不拆分句子或删除正文中的括号。
+function selectionTranslation(source: string, value: string) {
+  const text = value.trim();
+  if (!contextIntro.test(text) || /\b(?:here|context|sentence|passage)\b|这里|此处|句中|文中|语境|上下文/iu.test(source)) return text;
+  const body = text.replace(contextIntro, "");
+  const quoted = /^(?:“([^”]+)”|"([^"]+)")。?$/u.exec(body);
+  return quoted?.[1] ?? quoted?.[2] ?? (body || text);
+}
 
 function directGloss(value: string) {
   const gloss = value.trim()
@@ -127,8 +135,7 @@ export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
         kind: "phrase",
         sourceText: card.sourceText,
         learningTargetText: card.learningTargetText,
-        basicMeaning: card.basicMeaning,
-        contextMeaning: optionalText(card.contextMeaning),
+        basicMeaning: selectionTranslation(card.sourceText, card.basicMeaning),
         composition: optionalText(card.composition),
         ...sourceSentence,
         examples: card.examples,
@@ -139,7 +146,7 @@ export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
         kind: "sentence",
         sourceText: card.sourceText,
         learningTargetText: card.learningTargetText,
-        translation: card.translation,
+        translation: selectionTranslation(card.sourceText, card.translation),
         keyPoints: card.keyPoints,
         explanation: optionalText(card.explanation),
       };

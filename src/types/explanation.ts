@@ -41,7 +41,6 @@ export type PhraseExplanationCard = {
   sourceText: string;
   learningTargetText: string;
   basicMeaning: string;
-  contextMeaning?: string | null;
   composition?: string | null;
   sourceSentence?: string | null;
   sourceSentenceZh?: string | null;
