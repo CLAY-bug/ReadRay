@@ -28,10 +28,15 @@ export function useOverlay(card: RefObject<HTMLElement | null>, id: number, widt
   const [readerFor, setReaderFor] = useState<typeof content>(null);
   const reading = canRead && readerFor === content && content !== null;
   const previous = useRef<Frame | undefined>(undefined);
+  const captureId = useRef(0);
   useLayoutEffect(() => {
     if (!reading) setReaderFor(null);
     const el = card.current;
-    if (!el || !id) { previous.current = undefined; return; }
+    if (!el || !id) {
+      captureId.current = content?.stage === "capture" ? id : 0;
+      previous.current = undefined;
+      return;
+    }
     let alive = true;
     let resize = 0;
     let timer = 0;
@@ -46,6 +51,14 @@ export function useOverlay(card: RefObject<HTMLElement | null>, id: number, widt
       el.removeAttribute("data-shrinking");
     };
     const inset = parseFloat(getComputedStyle(document.body).paddingLeft);
+    // 从全屏框选切回小窗时，原生 HWND 会比 WebView 先变小。
+    // 仍用真实宽度测量，但等到视口切换再显示，避免预览被全屏旧帧闪过。
+    const reveal = () => { el.style.visibility = ""; };
+    if (captureId.current === id && innerWidth > width + 2 * inset + 1) {
+      el.style.visibility = "hidden";
+      window.addEventListener("resize", reveal, { once: true });
+    }
+    captureId.current = 0;
     const old = previous.current;
     const measure = (relayoutOnly = false) => {
       if (!alive) return;
@@ -91,6 +104,7 @@ export function useOverlay(card: RefObject<HTMLElement | null>, id: number, widt
         previous.current = frame;
         void invoke<Placement>("present_overlay", {
           id, width: width + 2 * inset, height: windowHeight, editing: content?.stage === "input", probing: content?.stage === "probing",
+          result: content?.stage === "result",
           minTextRoom: content?.stage === "result" && !content.imageMode ? minTextRoom : null,
         }).then(placement => {
           if (!alive || previous.current !== frame) return;
@@ -169,6 +183,8 @@ export function useOverlay(card: RefObject<HTMLElement | null>, id: number, widt
       reset();
       clearTimeout(timer);
       cancelAnimationFrame(resize);
+      window.removeEventListener("resize", reveal);
+      reveal();
       document.fonts.removeEventListener("loadingdone",relayout);
       el.removeEventListener("load",relayout,true);
     };

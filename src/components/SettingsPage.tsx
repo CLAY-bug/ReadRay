@@ -235,7 +235,7 @@ export default function SettingsPage() {
                   </div>
                   <button className="shortcut" id={id} aria-labelledby={id + "-title " + id}
                     disabled={!!busy || !settings || (recording && !active)}
-                    onClick={() => void record(shot)} aria-pressed={active} data-hint={active ? undefined : "更改快捷键"}>
+                    onClick={() => void record(shot)} aria-pressed={active}>
                     {active ? <>取消录制 <Icon name="close" /></> :
                       <>{settings && <Shortcut binding={shot ? settings.captureBinding : settings.binding} />}<Icon name="edit" size={14} /></>}
                   </button>

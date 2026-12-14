@@ -23,7 +23,9 @@ export function resizeCard(el: HTMLElement, from: number, to: number, clipped: b
   const body = el.querySelector(".result-body");
   const scrolled = from > to && body && body.scrollTop > 0;
   el.dataset.resizing = scrolled ? "scrolled" : clipped ? "clipped" : "";
-  const animation = el.animate(frames, { duration, fill: "both" });
+  // 上沿随标题一起移动，向上展开时平滑到达目标，不让标题跟随外框回弹。
+  const motion = el.hasAttribute("data-above") ? [frames[0], frames[2]] : frames;
+  const animation = el.animate(motion, { duration, fill: "both" });
   const cancel = () => {
     animation.onfinish = null;
     animation.cancel();

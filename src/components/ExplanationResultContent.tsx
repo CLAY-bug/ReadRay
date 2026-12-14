@@ -109,20 +109,19 @@ export default function ExplanationResultContent({
   // 长句和段落在收展前后共用同一块译文。图钉和查词操作留在滚动区外。
   const passage = long && !imageMode && !sentencePreview && isLongText(result);
   const reader = !!imageMode && reading && long && (expanded || extract || !!blocks?.length);
-  const separateTools = reader || passage;
+  const separateTools = reader || passage || extract;
   const label = sentencePreview ? "详细解析" : imageMode ? "识别原文" : long ? "原文" : "详细释义";
   const { output, speechText } = readingActions(result);
 
   // Keep the same audio control mounted while changing the scroll layout.
-  const progress = !imageMode && activity ? <div className="lookup-tools">{pin}{activity}</div> : activity;
-  const footer = progress ?? ((!extract || reader) && (
+  const footer = activity ? <div className="lookup-tools">{pin}{activity}</div> : (
     <div className="result-tools">
       {back && <button className="tool return" data-hint="返回 · Esc" aria-keyshortcuts="Escape" onClick={back}><Icon name="back" />整句</button>}
       {extract ? <SourceTools text={result.sourceText} /> : <>
         <Speak text={previewSpeech ?? speechText} preview={!!previewSpeech} />
         <Copy text={output} label={blocks ? "复制完整译文" : "复制译文"} />
       </>}
-      {!imageMode && pin}
+      {pin}
       {separateTools && (expanded || extract) && lookup && <div className="reading-lookup">
         <LookupAction phrase={phrase} text={result.sourceText} lookup={lookup} />
       </div>}
@@ -134,7 +133,7 @@ export default function ExplanationResultContent({
         <Icon name="down" size={14} />
       </button>}
     </div>
-  ));
+  );
 
   if (long) {
     const sentence = result.kind === "sentence";
@@ -160,7 +159,8 @@ export default function ExplanationResultContent({
       </div>;
     }
     const body = (
-      <div className="result-body" tabIndex={separateTools ? 0 : undefined} aria-label={separateTools ? "阅读内容" : undefined}>
+      <div className="result-body" data-image={imageMode}
+        tabIndex={separateTools ? 0 : undefined} aria-label={separateTools ? "阅读内容" : undefined}>
         {extract ? (reader ? original : <Section icon="lines" title={label}>{original}</Section>) : <>
           {blocks && toggleBlock
             ? <ImageTranslation blocks={blocks} language={result.targetLanguage} open={openBlocks} toggle={toggleBlock} />
@@ -182,10 +182,9 @@ export default function ExplanationResultContent({
         {reader ? <>
           <div className="reading-head">
             <h2><Icon name={extract ? "lines" : "translate"} />{extract ? label : "译文"}</h2>
-            {pin}
           </div>
           {body}
-        </> : <div className="result-top">{body}{imageMode && pin}</div>}
+        </> : <div className="result-top">{body}</div>}
         {footer}
       </div>
     );
@@ -204,7 +203,6 @@ export default function ExplanationResultContent({
           {word && result.phonetic && <span className="phonetic">{result.phonetic}</span>}
           {word && result.partOfSpeech && <span className="part-of-speech">{result.partOfSpeech}</span>}
         </header>
-        {imageMode && pin}
       </div>
       <div className="result-body">
         {primary !== title && <p className="primary-meaning" lang={result.reverse ? undefined : result.targetLanguage}>{primary}</p>}

@@ -389,7 +389,8 @@ export default function Translation() {
       </>}
       {view.stage === "photo" && <>
         {title(view.picture.shot ? "框选预览" : "图片预览")}
-        <img className="photo" src={view.picture.data} alt="待发送的图片" />
+        <img className="photo" src={view.picture.data} width={view.picture.width} height={view.picture.height}
+          alt="待发送的图片" />
         <div className="photo-options">
           <small>{view.picture.width} × {view.picture.height}</small>
           {view.picture.shot && <button className="tool" aria-pressed={saved} onClick={remember}>

@@ -2,11 +2,20 @@ use crate::{overlay, pinned_cards, selection, tauri_err, vision, windows_uia::Sc
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Manager, WebviewWindow};
-use windows::Win32::{
-    Foundation::HWND,
-    Graphics::{Dwm::DwmFlush, Gdi::*},
-    UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
+use windows::{
+    core::BOOL,
+    Win32::{
+        Foundation::{HWND, LPARAM, RECT},
+        Graphics::{
+            Dwm::{DwmFlush, DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
+            Gdi::*,
+        },
+        UI::WindowsAndMessaging::{
+            EnumChildWindows, EnumWindows, GetCursorPos, GetShellWindow, GetWindowLongPtrW,
+            GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetWindowPos,
+            ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
+            WS_EX_TRANSPARENT,
+        },
     },
 };
 
@@ -16,6 +25,109 @@ pub struct Area {
     y: i32,
     width: i32,
     height: i32,
+}
+
+#[derive(Serialize)]
+pub struct CaptureLayout {
+    desktop: Area,
+    monitors: Vec<Area>,
+    cursor: [i32; 2],
+    targets: Vec<Target>,
+}
+
+#[derive(Serialize)]
+struct Target {
+    bounds: Area,
+    panels: Vec<Area>,
+}
+
+fn window_area(hwnd: HWND, frame: bool) -> Option<Area> {
+    let mut rect = RECT::default();
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0
+        {
+            return None;
+        }
+        if !frame
+            || DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                std::ptr::from_mut(&mut rect).cast(),
+                size_of::<RECT>() as u32,
+            )
+            .is_err()
+        {
+            GetWindowRect(hwnd, &mut rect).ok()?;
+        }
+    }
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    (width >= 48 && height >= 28).then_some(Area {
+        x: rect.left,
+        y: rect.top,
+        width,
+        height,
+    })
+}
+
+// 只在开始框选时取可见窗口和原生面板的几何信息，按 Z 序排列。
+// 不取窗口名称、正文或桌面像素，指针移动期间也不跨进程查询。
+fn capture_targets() -> Vec<Target> {
+    unsafe extern "system" fn child(hwnd: HWND, param: LPARAM) -> BOOL {
+        let target = unsafe { &mut *(param.0 as *mut Target) };
+        if let Some(area) = window_area(hwnd, false) {
+            if area != target.bounds && !target.panels.contains(&area) {
+                target.panels.push(area);
+            }
+        }
+        (target.panels.len() < 128).into()
+    }
+    unsafe extern "system" fn top(hwnd: HWND, param: LPARAM) -> BOOL {
+        let Some(bounds) = window_area(hwnd, true) else {
+            return true.into();
+        };
+        let mut pid = 0;
+        let mut cloaked = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == std::process::id() || hwnd == GetShellWindow() {
+                return true.into();
+            }
+            let _ = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                std::ptr::from_mut(&mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            );
+        }
+        let targets = unsafe { &mut *(param.0 as *mut Vec<Target>) };
+        if cloaked == 0 && !targets.iter().any(|t| t.bounds == bounds) {
+            let mut target = Target {
+                bounds,
+                panels: Vec::new(),
+            };
+            // 两个枚举函数都同步回调，指针仅在枚举期间有效。
+            unsafe {
+                let _ = EnumChildWindows(
+                    Some(hwnd),
+                    Some(child),
+                    LPARAM(std::ptr::from_mut(&mut target) as isize),
+                );
+            }
+            target
+                .panels
+                .sort_by_key(|a| i64::from(a.width) * i64::from(a.height));
+            targets.push(target);
+        }
+        (targets.len() < 64).into()
+    }
+    let mut targets = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(top), LPARAM(std::ptr::from_mut(&mut targets) as isize));
+    }
+    targets
 }
 
 // Only geometry is retained for an explicitly saved region. Never retain pixel data here.
@@ -97,13 +209,16 @@ pub fn remember_region(window: WebviewWindow, id: u64, enabled: bool) -> Result<
 }
 
 #[tauri::command]
-pub fn begin_capture(window: WebviewWindow, id: u64) -> Result<Area, String> {
+pub fn begin_capture(window: WebviewWindow, id: u64) -> Result<CaptureLayout, String> {
     pinned_cards::ensure_active_overlay_window(&window)?;
     selection::anchor(id)?;
     selection::set_editing(id, false)?;
-    let area = bounds(&screens(&window)?);
+    let monitors = screens(&window)?;
+    let area = bounds(&monitors);
+    let targets = capture_targets();
     overlay::set_native_window_opacity(&window, 0)?;
     let hwnd = window.hwnd().map_err(tauri_err)?;
+    overlay::clear_card_region(hwnd);
     // A move to another DPI may apply a suggested rectangle. Enforce physical bounds afterwards.
     for _ in 0..2 {
         unsafe {
@@ -123,7 +238,14 @@ pub fn begin_capture(window: WebviewWindow, id: u64) -> Result<Area, String> {
     window.show().map_err(tauri_err)?;
     window.set_focus().map_err(tauri_err)?;
     overlay::set_native_window_opacity(&window, 255)?;
-    Ok(area)
+    let mut cursor = Default::default();
+    unsafe { GetCursorPos(&mut cursor) }.map_err(tauri_err)?;
+    Ok(CaptureLayout {
+        desktop: area,
+        monitors,
+        cursor: [cursor.x, cursor.y],
+        targets,
+    })
 }
 
 #[tauri::command]
@@ -167,6 +289,15 @@ pub fn grab_region(
             && !other.is_minimized().map_err(tauri_err)?
         {
             let hwnd = other.hwnd().map_err(tauri_err)?;
+            if let Some(other) = window_area(hwnd, true) {
+                if area.x >= other.x + other.width
+                    || area.x + area.width <= other.x
+                    || area.y >= other.y + other.height
+                    || area.y + area.height <= other.y
+                {
+                    continue;
+                }
+            }
             if unsafe { ShowWindow(hwnd, SW_HIDE) }.as_bool() {
                 hidden.0.push(hwnd);
             }

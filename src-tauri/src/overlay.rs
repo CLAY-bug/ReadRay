@@ -4,6 +4,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE,
     SWP_NOZORDER, SW_SHOWNOACTIVATE,
 };
+use windows::Win32::{
+    Foundation::{HWND, RECT},
+    Graphics::Gdi::{CreateRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn, SIMPLEREGION},
+};
 
 #[cfg(target_os = "windows")]
 // 加上 .overlay 的 10px 透明阴影留边，可见间距约为 11 个逻辑像素。
@@ -29,6 +33,42 @@ pub struct Placement {
     vertical_room: f64,
 }
 
+// 向上展开时不移动 WebView 的原点。只开放靠下的实际卡片区域，
+// 让预留空间中的滚轮、点击和选词继续到达下层应用。
+fn card_offset(hwnd: HWND) -> i32 {
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRgnBox(hwnd, &mut rect) } == SIMPLEREGION {
+        rect.top.max(0)
+    } else {
+        0
+    }
+}
+
+pub(crate) fn clear_card_region(hwnd: HWND) {
+    if card_offset(hwnd) > 0 {
+        unsafe { SetWindowRgn(hwnd, None, true) };
+    }
+}
+
+fn clip_card(hwnd: HWND, width: u32, host: u32, height: u32) -> Result<(), String> {
+    if host <= height {
+        clear_card_region(hwnd);
+        return Ok(());
+    }
+    let region = unsafe { CreateRectRgn(0, (host - height) as i32, width as i32, host as i32) };
+    if region.is_invalid() {
+        return Err("无法确定浮窗显示范围。".into());
+    }
+    // 成功后区域由系统接管。
+    if unsafe { SetWindowRgn(hwnd, Some(region), true) } == 0 {
+        unsafe {
+            let _ = DeleteObject(region.into());
+        }
+        return Err("无法更新浮窗显示范围。".into());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 fn place_anchored_overlay_window(
     window: &WebviewWindow,
@@ -36,6 +76,7 @@ fn place_anchored_overlay_window(
     anchor_rect: &windows_uia::ScreenRect,
     moved: bool,
     min_text_room: Option<f64>,
+    result: bool,
 ) -> Result<Placement, String> {
     let anchor_center_x = anchor_rect.x + anchor_rect.width / 2.0;
     let anchor_center_y = anchor_rect.y + anchor_rect.height / 2.0;
@@ -96,7 +137,13 @@ fn place_anchored_overlay_window(
         max_height.min(vertical_room.max(min * scale_factor))
     });
     let height = requested_height.min(limit).round().max(1.0) as u32;
-    let preferred_top = anchor_rect.y - gap - f64::from(height);
+    let host_height = if above && result {
+        // 与实际高度采用相同的取整方式，避免触顶时窗口移动一个物理像素。
+        height.max(vertical_room.min(max_height).round() as u32)
+    } else {
+        height
+    };
+    let preferred_top = anchor_rect.y - gap - f64::from(host_height);
     let (x, y) = if moved {
         (
             anchor_rect.x.clamp(work_left + margin, max_x),
@@ -114,21 +161,27 @@ fn place_anchored_overlay_window(
     };
     let y = y.clamp(
         work_top + margin,
-        (work_bottom - f64::from(height) - margin).max(work_top + margin),
+        (work_bottom - f64::from(host_height) - margin).max(work_top + margin),
     );
     let hwnd = window.hwnd().map_err(tauri_err)?;
-    unsafe {
-        SetWindowPos(
-            hwnd,
-            None,
-            x.round() as i32,
-            y.round() as i32,
-            width as i32,
-            height as i32,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        )
+    // 全屏截图层和选区所在屏幕可能使用不同的 DPI。首次定位时 Windows
+    // 会套用建议尺寸，再按目标屏幕已经算好的物理尺寸校正一次。
+    let cross_dpi = window.scale_factor().map_err(tauri_err)? != scale_factor;
+    for _ in 0..if cross_dpi { 2 } else { 1 } {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                x.round() as i32,
+                y.round() as i32,
+                width as i32,
+                host_height as i32,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        }
+        .map_err(tauri_err)?;
     }
-    .map_err(tauri_err)?;
+    clip_card(hwnd, width, host_height, height)?;
     Ok(Placement {
         above,
         max_height: max_height / scale_factor,
@@ -174,6 +227,7 @@ pub fn show_anchored_measurement_window(
         anchor_rect,
         false,
         None,
+        false,
     )?;
     window.set_always_on_top(true).map_err(tauri_err)?;
     window.set_ignore_cursor_events(true).map_err(tauri_err)?;
@@ -225,14 +279,15 @@ pub fn move_overlay(
         )
     }
     .map_err(tauri_err)?;
+    let offset = card_offset(hwnd);
     selection::remember_drag(
         label,
         id,
         windows_uia::ScreenRect {
             x: x.into(),
-            y: y.into(),
+            y: (y + offset).into(),
             width: size.width.into(),
-            height: size.height.into(),
+            height: (size.height as i32 - offset).max(1).into(),
         },
     )
 }
@@ -246,6 +301,7 @@ pub fn present_overlay(
     editing: bool,
     probing: bool,
     min_text_room: Option<f64>,
+    result: bool,
 ) -> Result<Placement, String> {
     let pinned = pinned_cards::is_pinned_card_window(window.label());
     if !pinned {
@@ -259,7 +315,7 @@ pub fn present_overlay(
         let pos = window.outer_position().map_err(tauri_err)?;
         anchor = windows_uia::ScreenRect {
             x: pos.x.into(),
-            y: pos.y.into(),
+            y: (pos.y + card_offset(window.hwnd().map_err(tauri_err)?)).into(),
             width: 1.,
             height: 1.,
         };
@@ -271,6 +327,7 @@ pub fn present_overlay(
         &anchor,
         pinned || moved,
         min_text_room,
+        result,
     )?;
     if !pinned {
         // The source must remain foreground until UIA has finished reading.

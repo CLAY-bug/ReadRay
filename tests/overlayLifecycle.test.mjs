@@ -58,6 +58,22 @@ test("卡片从当前可见高度起步，回弹不超过 4px，收起快于展�
   assert.ok(heightTransition(420, 140).duration < heightTransition(140, 420).duration);
 });
 
+test("向上收展只在当前高度和目标之间移动，向下仍保留回弹", async () => {
+  const { resizeCard } = await vite.ssrLoadModule("/src/cardMotion.ts");
+  for (const [from,to] of [[145.5,602], [445,145.5], [314.5,602]]) {
+    for (const above of [true, false]) {
+      let heights;
+      const cancel = resizeCard({
+        dataset:{}, querySelector:()=>null, hasAttribute:name=>above && name==="data-above",
+        animate:frames=>{ heights = frames.map(frame => parseFloat(frame.height)); return {cancel(){}}; },
+      },from,to,false);
+      if (above) assert.deepEqual(heights,[from,to]);
+      else assert.equal(heights.length,3);
+      cancel();
+    }
+  }
+});
+
 test("详细释义和收起共用按钮，只有当前动作对读屏可见", () => {
   const result = mapExplanationCard({
     queryType: "word", sourceText: "book", headword: "book", learningTargetText: "book",
@@ -250,7 +266,8 @@ test("图片整句和普通文本共用精简结果、可查原文、整句返�
   const compact = renderToStaticMarkup(createElement(Content, {...props,expanded:false}));
   assert.match(compact, /成功登顶.*复制译文.*识别原文/);
   assert.doesNotMatch(compact,/made|复制原文|class="fold"|<img|叠译/);
-  assert.match(compact,/class="result-top"><div class="result-body">.*<\/p><\/div><button class="pin">/);
+  assert.match(compact,/class="result-tools".*复制译文.*class="pin".*识别原文/);
+  assert.equal(compact.match(/class="pin"/g)?.length, 1);
   const open = renderToStaticMarkup(createElement(Content, {...props,expanded:true}));
   assert.equal(open.match(/class="tool speech"/g)?.length, 1);
   const bilingual = renderToStaticMarkup(createElement(Content, { ...props,
@@ -364,12 +381,15 @@ test("长文的图钉和查词栏在滚动区外，识别原文和译文各保�
   const props = {result, reading:true, expanded:true, lookup:()=>{}, toggle:()=>{}, pin:createElement("button",{className:"pin"})};
   const open = renderToStaticMarkup(createElement(Content,{...props,imageMode:"translate",back:()=>{}}));
   const [body,footer] = open.split('class="result-tools"');
-  assert.match(body,/reading-head.*class="pin".*class="result-body".*reading-section.*识别原文.*复制原文.*class="source"/);
-  assert.doesNotMatch(body,/source-actions|拖选查短语|复制译文/);
-  assert.match(footer,/整句.*复制译文.*reading-lookup.*拖选查短语.*收起/);
+  assert.match(body,/reading-head.*class="result-body".*reading-section.*识别原文.*复制原文.*class="source"/);
+  assert.doesNotMatch(body,/class="pin"|source-actions|拖选查短语|复制译文/);
+  assert.match(footer,/整句.*复制译文.*class="pin".*reading-lookup.*拖选查短语.*收起/);
   assert.equal(open.match(/class="tool speech"/g)?.length,1);
   const extract = renderToStaticMarkup(createElement(Content,{...props,imageMode:"extract",expanded:false}));
-  assert.match(extract,/识别原文.*class="result-body".*class="result-tools".*复制原文.*拖选查短语/);
+  assert.match(extract,/识别原文.*class="result-body".*class="result-tools".*复制原文.*class="pin".*拖选查短语/);
+  const compact = renderToStaticMarkup(createElement(Content,{...props,imageMode:"extract",reading:false,expanded:false}));
+  assert.match(compact,/识别原文.*class="result-tools".*复制原文.*class="pin".*拖选查短语/);
+  assert.equal(compact.match(/aria-label="复制原文"/g)?.length, 1);
   assert.doesNotMatch(extract,/复制译文|收起|今天天气很好。/);
   const text = renderToStaticMarkup(createElement(Content,{...props,
     result:{...result,kind:"paragraph",summary:"保留概括。",keyPoints:[{expression:"天気",meaning:"天气"}]}}));
@@ -552,10 +572,38 @@ test("粘贴只读取本次动作的纯文本，忽略 HTML，不写剪贴板", 
 
 test("设置含实时卡片、减少动态效果、截图绑定和上传告知", () => {
   const html = renderToStaticMarkup(createElement(Settings));
+  assert.doesNotMatch(html, /更改快捷键/);
   assert.match(html,/截图快捷键/);
   assert.match(html,/DeepSeek.*预览确认后发送/);
   assert.match(html,/实时预览.*serendipity.*详细释义.*减少动态效果/);
   assert.equal(preferredAnchoredWidth({kind:"word"}),344);
+});
+
+test("自动框按窗口层级选择可见面板，跨屏预选裁到光标所在屏幕", async () => {
+  const { hoverArea } = await vite.ssrLoadModule("/src/captureArea.ts");
+  const left = {x:-1920,y:0,width:1920,height:1080}, right = {x:0,y:0,width:3840,height:2160};
+  const bounds = {x:-150,y:50,width:1000,height:600};
+  const panel = {x:180,y:80,width:280,height:140};
+  const layout = {monitors:[left,right], targets:[{bounds, panels:[panel]}, {bounds:right, panels:[]}]};
+  assert.deepEqual(hoverArea(layout, {x:180,y:90}), panel);
+  assert.deepEqual(hoverArea(layout, {x:-110,y:300}), {...bounds,width:150});
+  assert.deepEqual(hoverArea(layout, {x:0,y:300}), {...bounds,x:0,width:850});
+  assert.deepEqual(hoverArea(layout, {x:850,y:300}), right);
+  assert.equal(hoverArea(layout, {x:-110,y:1200}), undefined);
+});
+
+test("正反拖选按物理像素取整，提示尺寸与提交的两个端点一致", async () => {
+  const { screenPoint, dragArea, capturePoints } = await vite.ssrLoadModule("/src/captureArea.ts");
+  const desktop = {x:-1920, y:0, width:5760, height:2160};
+  const a = screenPoint(desktop, 101, 71, 3840, 1440);
+  const b = screenPoint(desktop, 1402, 122, 3840, 1440);
+  assert.deepEqual(a, {x:-1768, y:107});
+  const area = dragArea(b, a);
+  assert.deepEqual(area, {...a, width:1951, height:76});
+  assert.deepEqual(area, dragArea(a,b));
+  assert.deepEqual(capturePoints(desktop,area).map((v,i) => Math.round(v * (i%2 ? 2160 : 5760))),
+    [152,107,2103,183]);
+  assert.deepEqual(screenPoint(desktop,-4,1800,3840,1440), {x:-1920, y:2160});
 });
 
 test("直接翻译只对明确启用的手动框选生效，固定区域及临时预览不发送", async () => {
@@ -746,7 +794,7 @@ test("查词中保留原文和图钉，等待与重试文案说明将要执行�
     result, lookup:()=>{}, expanded:true, reading:true, imageMode:"translate",
     pin:createElement("button",{className:"pin"}), activity:createElement("div",{role:"status"},"正在查词"),
   }));
-  assert.match(html,/class="pin".*他们坐在岸边。.*识别原文.*bank.*正在查词/);
+  assert.match(html,/他们坐在岸边。.*识别原文.*bank.*lookup-tools.*class="pin".*正在查词/);
   assert.doesNotMatch(html,/class="result-tools"/);
   for (const [job,label,retry] of [
     [{kind:"image",mode:"extract"},"正在取字","重新取字"],

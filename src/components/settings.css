@@ -577,7 +577,8 @@ kbd {
 }
 :is([data-theme="linear"], [data-theme="raycast"]) :is(kbd, .key-header p) { font-family: var(--mono); }
 [data-theme="notion"] .tile { color: var(--ink); background: transparent; box-shadow: none; }
-[data-theme="notion"] .brand h1 { font-size: 24px; }
+/* Newsreader 的字面偏高，只校正视觉位置，保持五个主题的标题行等高。 */
+[data-theme="notion"] .brand h1 { translate: 0 2px; }
 [data-theme="notion"] .setting { backdrop-filter: none; }
 [data-theme="apple"] .tile { background: linear-gradient(155deg, #47b7ff, #0071e3); }
 [data-theme="apple"] .service { background: linear-gradient(155deg, #4fda89, #1cb05b); }
