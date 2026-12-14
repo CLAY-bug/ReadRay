@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ExplanationResultContent from "./components/ExplanationResultContent";
 import Capture from "./components/Capture";
+import DragHandle from "./components/DragHandle";
 import Icon from "./components/Icon";
 import Tooltip from "./components/Tooltip";
 import { Copy } from "./components/ReadingTools";
@@ -10,7 +11,8 @@ import { mapExplanationCard, preferredAnchoredWidth, readingCandidate, type Expl
 import type { ExplanationCard } from "./types/explanation";
 import { useMotion, useTheme } from "./theme";
 import { languages, readTargetLanguage, useTargetLanguage, type ResolvedLanguage } from "./language";
-import { reduceMotion, useOverlay } from "./useOverlay";
+import { useOverlay } from "./useOverlay";
+import { reduceMotion, snapshotWaiting } from "./cardMotion";
 import { directCaptureEnabled, saveDirectCapture, shouldTranslateCapture, fromFile, fromScreen, imageSentence, readPaste, type Area, type ImageMode,
   type Picture, type Reading } from "./reading";
 import { Requests, Tickets, needsSettings, retryLabel, waitLabel, type Job, type Ticket } from "./interaction";
@@ -52,7 +54,7 @@ function widthOf(view: View | null) {
 export default function Translation() {
   const [theme] = useTheme();
   const [language] = useTargetLanguage();
-  useMotion();
+  const [motionReduced] = useMotion();
   const [view, setView] = useState<View | null>(null);
   const [parent, setParent] = useState<Answer>();
   const [draft,setDraft] = useState("");
@@ -63,7 +65,7 @@ export default function Translation() {
   const [direct, setDirect] = useState(directCaptureEnabled);
   const [notice,setNotice] = useState("");
   const [drag,setDrag] = useState(false);
-  const moved = useRef(false);
+  const [moveRevision, setMoveRevision] = useState(0);
   const pinning = useRef(false);
   const closing = useRef(false);
   const current = useRef(0);
@@ -72,15 +74,26 @@ export default function Translation() {
   const lookupSource = useRef<Answer | undefined>(undefined);
   const [pinPending, setPinPending] = useState(false);
   const card = useRef<HTMLElement>(null);
+  const capsule = useRef<ReturnType<typeof snapshotWaiting>>(undefined);
+
+  // 提前加载标题和音标字体，避免第一次显示后再次换行、变高。
+  useEffect(() => {
+    const style = getComputedStyle(document.documentElement);
+    const families = theme === "linear" ? ["--display", "--mono"] : ["--display", "--sans"];
+    for (const family of new Set(families.map(name => style.getPropertyValue(name)))) {
+      void document.fonts.load("16px " + family).catch(() => {});
+    }
+  }, [theme]);
 
   const clear = useCallback(() => {
     requests.next();
     lookupSource.current = undefined;
+    capsule.current = undefined;
     tickets.hide(current.current);
     current.current = 0;
     closing.current = false;
     setView(null); setDraft(""); setParent(undefined); setNotice(""); setDrag(false);
-    moved.current = false;
+    setMoveRevision(0);
   }, [requests,tickets]);
 
   const cancel = useCallback(() => {
@@ -152,6 +165,7 @@ export default function Translation() {
           setParent(previous => previous ?? {...source,scroll});
           lookupSource.current = undefined;
         }
+        if (job.kind === "text" && !source) capsule.current = snapshotWaiting(card.current);
         setView({...answer,scroll:0});
       }
     } catch (e) {
@@ -162,7 +176,7 @@ export default function Translation() {
 
   const grab = useCallback(async (desktop?:Area, points?:number[], sendDirectly = false) => {
     const n = requests.next();
-    moved.current = false;
+    setMoveRevision(0);
     setNotice("");
     setSaved(!desktop);
     try {
@@ -304,8 +318,8 @@ export default function Translation() {
   const result = view?.stage === "result" ? view : activity?.origin;
   const display = result ?? view;
   const reading = useOverlay(card,id,widthOf(display),view?.stage === "loading" && !result && view.job.kind === "text" && !draft,
-    moved.current || pinned, display, theme + notice + String(editor && !draft) + (result && activity?.stage || ""), close,
-    result && readingCandidate(result.result, result.expanded, result.imageMode === "extract"));
+    moveRevision, display, theme + notice + String(editor && !draft) + (result && activity?.stage || ""), close,
+    capsule, motionReduced, !!result?.imageMode && readingCandidate(result.result, result.expanded, result.imageMode === "extract"));
 
   // Restore the exact place in the source, including the long-reader layout.
   useLayoutEffect(() => {
@@ -319,7 +333,7 @@ export default function Translation() {
     fail={message => setView({stage:"error",message})} />;
   const shoot = () => {
     requests.next();
-    moved.current = false;
+    setMoveRevision(0);
     setNotice(""); setView({stage:"capture"});
   };
   const edit = () => {requests.next(); setNotice(""); setView({stage:"input"});};
@@ -338,12 +352,6 @@ export default function Translation() {
   </header>;
   return <>
     <article key={id} className="card" data-stage={display?.stage} data-drag={drag} ref={card} aria-live="polite"
-      onMouseDown={event => {
-        if (event.button === 0 && (event.target as Element).closest(".drag-handle")) {
-          moved.current = true;
-          void getCurrentWindow().startDragging().catch(() => {});
-        }
-      }}
       onDragOver={e => { if (canPaste && e.dataTransfer.types.includes("Files")) {e.preventDefault(); setDrag(true);} }}
       onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag(false); }}
       onDrop={e => {
@@ -351,7 +359,7 @@ export default function Translation() {
         const file = e.dataTransfer.files[0];
         if (canPaste && file) void stagePaste(() => fromFile(file));
       }}>
-      <div className="drag-handle" data-hint="拖动卡片" />
+      <DragHandle id={id} onMoved={() => setMoveRevision(value => value + 1)} />
       {notice && <p className="error" role="alert">{notice}</p>}
       {view.stage === "tools" && <div className="launcher">
         <i className="fold"/>

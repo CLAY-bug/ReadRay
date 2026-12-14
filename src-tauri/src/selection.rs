@@ -34,6 +34,8 @@ struct Selection {
     id: u64,
     input: CaptureInput,
     anchor: ScreenRect,
+    // 只属于本次查询。收展时的贴边修正不覆盖用户松手的位置。
+    dragged: Option<ScreenRect>,
     hwnd: usize,
     pending: bool,
     editing: bool,
@@ -42,6 +44,18 @@ struct Selection {
     probe: Option<u64>,
     revision: u64,
     request: Option<AbortHandle>,
+}
+
+impl Selection {
+    fn placement(&self, probing: bool) -> Result<(ScreenRect, bool), String> {
+        if matches!(self.entry, Entry::Probing) != probing {
+            return Err(CANCELLED.into());
+        }
+        Ok(match &self.dragged {
+            Some(position) => (position.clone(), true),
+            None => (self.anchor.clone(), false),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -106,6 +120,7 @@ impl Session {
             id: self.sequence,
             input,
             anchor,
+            dragged: None,
             hwnd,
             pending: true,
             editing: false,
@@ -190,13 +205,21 @@ pub fn anchor(id: u64) -> Result<ScreenRect, String> {
         .clone())
 }
 
-pub fn presentation_anchor(id: u64, probing: bool) -> Result<ScreenRect, String> {
-    let state = SESSION.lock().map_err(tauri_err)?;
-    let task = state.active(id)?;
-    if matches!(task.entry, Entry::Probing) != probing {
-        return Err(CANCELLED.into());
-    }
-    Ok(task.anchor.clone())
+pub fn presentation_anchor(
+    label: &str,
+    id: u64,
+    probing: bool,
+) -> Result<(ScreenRect, bool), String> {
+    SESSION
+        .lock()
+        .map_err(tauri_err)?
+        .task(label, id)?
+        .placement(probing)
+}
+
+pub fn remember_drag(label: &str, id: u64, rect: ScreenRect) -> Result<(), String> {
+    SESSION.lock().map_err(tauri_err)?.task(label, id)?.dragged = Some(rect);
+    Ok(())
 }
 
 pub fn source_hwnd(id: u64) -> Result<usize, String> {
@@ -222,7 +245,9 @@ pub fn set_editing(id: u64, editing: bool) -> Result<bool, String> {
 pub fn move_anchor(id: u64, anchor: ScreenRect) -> Result<(), String> {
     let mut state = SESSION.lock().map_err(tauri_err)?;
     state.active(id)?;
-    state.current.as_mut().unwrap().anchor = anchor;
+    let task = state.current.as_mut().unwrap();
+    task.anchor = anchor;
+    task.dragged = None;
     Ok(())
 }
 
@@ -280,6 +305,7 @@ struct Probe {
     serial: u64,
     hwnd: usize,
     started: Instant,
+    cursor: Option<windows::Win32::Foundation::POINT>,
 }
 
 impl Probe {
@@ -289,11 +315,12 @@ impl Probe {
 }
 
 type Capture = windows_uia::WindowsUiaCapture;
-type Work = (Probe, mpsc::Sender<Option<Capture>>);
+type ProbeResult = (Instant, Option<Capture>);
+type Work = (Probe, mpsc::Sender<ProbeResult>);
 
 // One UIA provider may be blocked in COM. Keep only the newest waiting request,
 // and never block the shortcut thread on the previous provider.
-fn start_probe(serial: u64, hwnd: usize) -> (Probe, mpsc::Receiver<Option<Capture>>) {
+fn start_probe(serial: u64, hwnd: usize) -> (Probe, mpsc::Receiver<ProbeResult>) {
     static NEXT: Mutex<Option<Work>> = Mutex::new(None);
     static WAKE: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
     let wake = WAKE.get_or_init(|| {
@@ -305,17 +332,21 @@ fn start_probe(serial: u64, hwnd: usize) -> (Probe, mpsc::Receiver<Option<Captur
                     let capture = windows_uia::capture_foreground_with_retry(probe.hwnd, &|| {
                         probe.started.elapsed() < CAPTURE_LIMIT && probe.current()
                     });
-                    let _ = tx.send(capture);
+                    let _ = tx.send((Instant::now(), capture));
                 }
             }
         });
         tx
     });
     let (tx, rx) = mpsc::channel();
+    let mut cursor = Default::default();
     let probe = Probe {
         serial,
         hwnd,
         started: Instant::now(),
+        cursor: unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) }
+            .ok()
+            .map(|_| cursor),
     };
     if let Ok(mut next) = NEXT.lock() {
         *next = Some((probe, tx));
@@ -339,22 +370,27 @@ fn retire_probe(app: &AppHandle, serial: u64) {
     }
 }
 
-fn resolve_probe(app: &AppHandle, probe: Probe, rx: mpsc::Receiver<Option<Capture>>) {
+fn resolve_probe(app: &AppHandle, mut probe: Probe, mut rx: mpsc::Receiver<ProbeResult>) {
     let released = Instant::now();
     let mut shown = false;
+    let hwnd = probe.hwnd;
     let empty = || Capture {
-        hwnd: probe.hwnd,
+        hwnd,
         ..Default::default()
     };
     let capture = loop {
         if !probe.current() {
             break None;
         }
-        // The read may have completed before release, even on a long key press.
+        // 长按快捷键期间页面可能已滚动。仅在结果早于松键一个探测周期时重新读取一次。
         let remaining = CAPTURE_LIMIT.saturating_sub(probe.started.elapsed());
         match rx.recv_timeout(remaining.min(Duration::from_millis(8))) {
-            Ok(Some(value)) => break Some(value),
-            Ok(None) if probe.started.elapsed() < CAPTURE_LIMIT => break None,
+            Ok((at, Some(_))) if released.saturating_duration_since(at) > PROBE_DELAY => {
+                (probe, rx) = start_probe(probe.serial, probe.hwnd);
+                continue;
+            }
+            Ok((_, Some(value))) => break Some(value),
+            Ok((_, None)) if probe.started.elapsed() < CAPTURE_LIMIT => break None,
             Err(mpsc::RecvTimeoutError::Timeout) if probe.started.elapsed() < CAPTURE_LIMIT => {}
             _ => break Some(empty()),
         }
@@ -370,7 +406,7 @@ fn resolve_probe(app: &AppHandle, probe: Probe, rx: mpsc::Receiver<Option<Captur
                             ..Default::default()
                         },
                         Entry::Probing,
-                        Some(probe.serial),
+                        Some(probe),
                     );
                 }
             });
@@ -379,7 +415,7 @@ fn resolve_probe(app: &AppHandle, probe: Probe, rx: mpsc::Receiver<Option<Captur
     let owner = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(value) = capture.filter(|_| probe.current()) {
-            if dispatch(&owner, value, Entry::Selection, Some(probe.serial)).is_ok() {
+            if dispatch(&owner, value, Entry::Selection, Some(probe)).is_ok() {
                 return;
             }
         }
@@ -445,7 +481,7 @@ fn dispatch(
     app: &AppHandle,
     capture: windows_uia::WindowsUiaCapture,
     mut entry: Entry,
-    serial: Option<u64>,
+    probe: Option<Probe>,
 ) -> Result<(), String> {
     let query = capture
         .selected_text
@@ -458,7 +494,10 @@ fn dispatch(
         .anchor_rect
         .filter(|_| matches!(entry, Entry::Selection))
         .unwrap_or_else(|| {
-            let pos = app.cursor_position().unwrap_or_default();
+            let pos = probe
+                .and_then(|p| p.cursor)
+                .map(|p| tauri::PhysicalPosition::new(f64::from(p.x), f64::from(p.y)))
+                .unwrap_or_else(|| app.cursor_position().unwrap_or_default());
             ScreenRect {
                 x: pos.x,
                 y: pos.y,
@@ -482,7 +521,13 @@ fn dispatch(
     let window = pinned_cards::active_overlay_window(app)?;
     let (id, promoted) = {
         let mut state = SESSION.lock().map_err(tauri_err)?;
-        let result = state.publish(input, anchor.clone(), capture.hwnd, entry, serial);
+        let result = state.publish(
+            input,
+            anchor.clone(),
+            capture.hwnd,
+            entry,
+            probe.map(|p| p.serial),
+        );
         state.current.as_mut().unwrap().editor = capture.editor;
         result
     };
@@ -698,13 +743,21 @@ mod tests {
         let mut state = Session::default();
         let (id, promoted) = state.publish(input(""), rect(), 9, Entry::Probing, Some(1));
         assert!(!promoted);
+        assert!(state.active(id).unwrap().placement(false).is_err());
         state.current.as_mut().unwrap().pending = false;
-        let (finished, promoted) =
-            state.publish(input("actual"), rect(), 9, Entry::Selection, Some(1));
+        let (finished, promoted) = state.publish(
+            input("actual"),
+            ScreenRect { y: 120., ..rect() },
+            9,
+            Entry::Selection,
+            Some(1),
+        );
         assert!(promoted && finished == id);
         let task = state.active(id).unwrap();
         assert!(task.pending && task.probe.is_none() && matches!(task.entry, Entry::Selection));
         assert_eq!(task.input.query_text, "bank");
+        assert!(task.placement(true).is_err());
+        assert_eq!(task.placement(false).unwrap().0.y, 120.);
         let (other, _) = state.publish(input(""), rect(), 9, Entry::Probing, Some(2));
         let (next, promoted) = state.publish(input("new"), rect(), 9, Entry::Selection, Some(3));
         assert!(next > other && !promoted);
@@ -714,6 +767,37 @@ mod tests {
         let (old, _) = state.publish(input(""), rect(), 9, Entry::Probing, Some(5));
         let (new, promoted) = state.publish(input(""), rect(), 10, Entry::Tools, Some(5));
         assert!(new != old && !promoted);
+    }
+
+    #[test]
+    fn drag_stays_with_one_query_even_when_the_word_is_repeated_or_pinned() {
+        let mut state = Session::default();
+        let id = state.replace(input("same"), rect(), 9);
+        state.task("overlay", id).unwrap().dragged = Some(ScreenRect { x: -950., ..rect() });
+        state.advance("overlay", id, 1, None).unwrap();
+        let (position, moved) = state.active(id).unwrap().placement(false).unwrap();
+        assert!(moved && position.x == -950.);
+        let next = state.replace(input("same"), ScreenRect { x: 240., ..rect() }, 9);
+        assert!(state.task("overlay", id).is_err());
+        let (position, moved) = state.active(next).unwrap().placement(false).unwrap();
+        assert!(!moved && position.x == 240.);
+
+        state.task("overlay", next).unwrap().dragged = Some(ScreenRect { y: 520., ..rect() });
+        state
+            .pinned
+            .insert("overlay".into(), state.current.take().unwrap());
+        let other = state.replace(input("same"), rect(), 9);
+        assert!(!state.active(other).unwrap().placement(false).unwrap().1);
+        assert_eq!(
+            state
+                .task("overlay", next)
+                .unwrap()
+                .placement(false)
+                .unwrap()
+                .0
+                .y,
+            520.
+        );
     }
 
     #[test]

@@ -79,7 +79,9 @@ pub fn run() {
                 }
             } else if pinned_cards::is_active_overlay_label(label) {
                 match event {
-                    WindowEvent::Focused(false) if !selection::editing() => {
+                    WindowEvent::Focused(false)
+                        if !selection::editing() && !overlay::is_foreground(window) =>
+                    {
                         overlay::dismiss_window(window)
                     }
                     WindowEvent::CloseRequested { api, .. } => {
@@ -111,6 +113,7 @@ pub fn run() {
             capture::grab_region,
             capture::remember_region,
             overlay::present_overlay,
+            overlay::move_overlay,
             overlay::hide_overlay,
             pinned_cards::promote_overlay_to_pinned_card,
             pinned_cards::close_pinned_card,

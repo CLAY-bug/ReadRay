@@ -67,6 +67,36 @@ function optionalText(value?: string | null) {
   return normalized || undefined;
 }
 
+// 只去掉明确的讲解套话。保留术语限定、缩写和完整译名，不按字数截断。
+const contextIntro = /^(?:该词|这个词)?在?(?:这里|此处|句中|文中|(?:本句|该句|此句|这句话)中?|(?:当前|此|该)?(?:上下文|语境)[中下])[，,]?\s*(?:的意思是|是指|意为|指的是|表示|指|译为|可译为)\s*[：:]?\s*/u;
+
+function directGloss(value: string) {
+  const gloss = value.trim()
+    .replace(/[（(](?:用于|用来|此处|这里|在本句|在上下文|表示|强调|说明)[^()（）]*[）)]。?$/u, "")
+    .replace(contextIntro, "")
+    .replace(/[，,；;]\s*(?:在?(?:此处|这里|本句|该句|此句|上下文|语境)中?|用于强调|而非|而不是).*$/u, "")
+    .trim().replace(/。$/u, "");
+  return gloss || value.trim();
+}
+
+function wordGlosses(card: Extract<ExplanationCard, {queryType: "word"}>) {
+  const senses = card.basicMeanings.map(directGloss).flatMap(value =>
+    /[（(]/u.test(value) ? [value] : value.split("；").map(s => s.trim())
+  ).filter(Boolean);
+  const basicMeanings = senses.length ? [...new Set(senses)] : card.basicMeanings;
+  const raw = optionalText(card.contextMeaning);
+  if (!raw) return { basicMeanings };
+  const gloss = directGloss(raw);
+  // 模型有时把整句分析放进语境义。优先选分析中明确提到的已有义项，
+  // 找不到时用提示词约定的首选译义，避免把半句话当成译文。
+  if ((contextIntro.test(raw) && gloss.length > 16) || /^指.+(?:这个|作为)/u.test(gloss)) {
+    const match = basicMeanings.filter(sense => sense.length > 1 && gloss.includes(sense))
+      .sort((a, b) => b.length - a.length)[0];
+    return { basicMeanings, contextMeaning: match ?? basicMeanings[0] };
+  }
+  return { basicMeanings, contextMeaning: gloss };
+}
+
 export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
   switch (card.queryType) {
     case "word": {
@@ -81,8 +111,7 @@ export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
         headword: card.headword,
         partOfSpeech: optionalText(card.partOfSpeech),
         phonetic: optionalText(card.phonetic),
-        basicMeanings: card.basicMeanings,
-        contextMeaning: optionalText(card.contextMeaning),
+        ...wordGlosses(card),
         ...sourceSentence,
         phrases: card.phrases,
         nearMeanings: card.nearMeanings,
@@ -129,9 +158,14 @@ export function mapExplanationCard(card: ExplanationCard): ExplanationResult {
 export function preferredAnchoredWidth(result: ExplanationResult) {
   switch (result.kind) {
     case "word":
-      return 344;
-    case "phrase":
-      return 364;
+    case "phrase": {
+      // 首次展示就按完整内容选宽度，展开时只改变高度。
+      const longPair = result.kind === "word" && result.phrases?.some(item => item.phrase.length > 18);
+      if (longPair || (result.sourceSentence?.length ?? 0) > 90 || result.examples?.some(item => item.en.length > 40)) {
+        return 408;
+      }
+      return result.kind === "word" ? 344 : 364;
+    }
     case "sentence":
       if (result.blocks?.some(b => b.type === "table")) return 520;
       if (result.blocks?.length) return result.translation.length > 72 ? 466 : 396;
@@ -141,9 +175,14 @@ export function preferredAnchoredWidth(result: ExplanationResult) {
   }
 }
 
-// Short sentences keep their original layout even when they have many notes.
+export function isLongText(result: SentenceExplanationResult | ParagraphExplanationResult) {
+  return result.kind === "paragraph" ||
+    [result.sourceText, result.translation].some(text => text.length > 48 || text.split("\n").length >= 4);
+}
+
+// 图片内容需要在实测超高时切换至带标题的阅读布局。
 export function readingCandidate(result: ExplanationResult, expanded: boolean, extract: boolean) {
   if (result.kind === "sentence" && result.blocks?.length && !extract) return true;
   if ((!expanded && !extract) || (result.kind !== "sentence" && result.kind !== "paragraph")) return false;
-  return [result.sourceText, result.translation].some(text => text.length > 48 || text.split("\n").length >= 4);
+  return isLongText(result);
 }

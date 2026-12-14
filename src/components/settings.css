@@ -700,20 +700,14 @@ kbd {
   box-shadow: 0 3px 8px #090c251a, 0 14px 32px -6px #090c2540;
 }
 .preview-original {
-  display: flex;
-  gap: 10px;
   padding-bottom: 11px;
   border-bottom: 1px solid var(--line);
 }
 .preview-original .source {
-  flex: 1;
-  min-width: 0;
   font-size: 14px;
   line-height: 1.55;
   color: var(--secondary);
 }
-.preview-original-tools { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-top: -4px; }
-.preview-original-tools .copy { width: 28px; padding: 4px; }
 .preview-sentence .translation { font-size: 16px; line-height: 1.6; font-weight: 510; }
 .preview-sentence .result-body:focus-visible { outline: 1px solid var(--rule); outline-offset: -1px; }
 .preview [data-sample="ja"] { --sample-font: "Yu Gothic UI", Meiryo, var(--sans); }

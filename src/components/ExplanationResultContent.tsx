@@ -1,10 +1,11 @@
-import { useState, type ReactNode } from "react";
-import type { ExplanationResult } from "../explanationViewModel";
+import { useLayoutEffect, useState, type ReactNode } from "react";
+import { isLongText, type ExplanationResult } from "../explanationViewModel";
 import Icon, { type IconName } from "./Icon";
 
 import { Copy, LookupAction, Source, SourceTools, Speak, type Lookup, type Phrase } from "./ReadingTools";
 import type { ImageMode } from "../reading";
 import ImageTranslation from "./ImageTranslation";
+import { reduceMotion } from "../cardMotion";
 
 type Props = {
   expanded?: boolean;
@@ -70,11 +71,27 @@ function Terms({ title, icon, items }: { title: string; icon: IconName; items: [
   );
 }
 
+// 收起时立即退出布局和键盘导航，保留原节点完成退场。再次展开可直接反向。
+function Details({ open, children }: { open: boolean; children: ReactNode }) {
+  const [visible, setVisible] = useState(open);
+  useLayoutEffect(() => {
+    if (open === visible) return;
+    if (open || reduceMotion()) { setVisible(open); return; }
+    const timer = window.setTimeout(() => setVisible(false), 110);
+    return () => clearTimeout(timer);
+  }, [open, visible]);
+  if (!open && !visible) return null;
+  return <div className="details" inert={!open}>{children}</div>;
+}
+
+function primaryMeaning(result: Extract<ExplanationResult, {kind: "word" | "phrase"}>) {
+  return result.contextMeaning || (result.kind === "word" ? result.basicMeanings[0] : result.basicMeaning);
+}
+
 export function readingActions(result: ExplanationResult) {
   const long = result.kind === "sentence" || result.kind === "paragraph";
   const output = long ? result.translation || result.sourceText :
-    result.reverse ? result.learningTargetText :
-      result.contextMeaning || (result.kind === "word" ? result.basicMeanings.join("；") : result.basicMeaning);
+    result.reverse ? result.learningTargetText : primaryMeaning(result);
   const readSource = !result.targetLanguage || result.targetLanguage.startsWith("zh-");
   const speechText = readSource ? (long ? result.sourceText : result.learningTargetText) : output;
   return { output, speechText };
@@ -88,24 +105,33 @@ export default function ExplanationResultContent({
   const extract = imageMode === "extract";
   const long = result.kind === "sentence" || result.kind === "paragraph";
   const blocks = result.kind === "sentence" && imageMode === "translate" ? result.blocks : undefined;
-  const reader = reading && long && (expanded || extract || !!blocks?.length);
   const sentencePreview = result.kind === "sentence" && !!previewSpeech;
+  // 长句和段落在收展前后共用同一块译文。图钉和查词操作留在滚动区外。
+  const passage = long && !imageMode && !sentencePreview && isLongText(result);
+  const reader = !!imageMode && reading && long && (expanded || extract || !!blocks?.length);
+  const separateTools = reader || passage;
   const label = sentencePreview ? "详细解析" : imageMode ? "识别原文" : long ? "原文" : "详细释义";
   const { output, speechText } = readingActions(result);
 
   // Keep the same audio control mounted while changing the scroll layout.
-  const footer = activity ?? ((!extract || reader) && (
+  const progress = !imageMode && activity ? <div className="lookup-tools">{pin}{activity}</div> : activity;
+  const footer = progress ?? ((!extract || reader) && (
     <div className="result-tools">
       {back && <button className="tool return" data-hint="返回 · Esc" aria-keyshortcuts="Escape" onClick={back}><Icon name="back" />整句</button>}
       {extract ? <SourceTools text={result.sourceText} /> : <>
         <Speak text={previewSpeech ?? speechText} preview={!!previewSpeech} />
         <Copy text={output} label={blocks ? "复制完整译文" : "复制译文"} />
       </>}
-      {reader && (expanded || extract) && lookup && <div className="reading-lookup">
+      {!imageMode && pin}
+      {separateTools && (expanded || extract) && lookup && <div className="reading-lookup">
         <LookupAction phrase={phrase} text={result.sourceText} lookup={lookup} />
       </div>}
       {!extract && toggle && <button className="tool opener" onClick={toggle} aria-expanded={expanded}>
-        {expanded ? "收起" : label}<Icon name="down" size={14} />
+        <span className="opener-label">
+          <span aria-hidden={expanded}>{label}</span>
+          <span aria-hidden={!expanded}>收起</span>
+        </span>
+        <Icon name="down" size={14} />
       </button>}
     </div>
   ));
@@ -114,8 +140,8 @@ export default function ExplanationResultContent({
     const sentence = result.kind === "sentence";
     const note = sentence ? result.explanation : result.summary;
     const original = <Source text={result.sourceText} lookup={lookup}
-      onPhrase={reader ? setPhrase : undefined} spokenInFooter={extract ? undefined : speechText} />;
-    const notes = expanded && <>
+      onPhrase={separateTools ? setPhrase : undefined} spokenInFooter={extract ? undefined : speechText} />;
+    const notes = <>
       <Terms title="关键表达" icon="link"
         items={result.keyPoints.map(item => [item.expression, item.meaning])} />
       {note && <Section icon="quote" title={sentence ? "理解" : "概括"}><p>{note}</p></Section>}
@@ -126,34 +152,31 @@ export default function ExplanationResultContent({
         <div className="result-body" tabIndex={0} aria-label="双语预览">
           <div className="preview-original" role="group" aria-label="原文">
             {original}
-            <div className="preview-original-tools">
-              {pin}
-              <Copy text={result.sourceText} label="复制原文" />
-            </div>
           </div>
           <p className="translation" lang={result.targetLanguage} aria-label="译文">{result.translation}</p>
-          {notes}
+          <Details open={expanded}>{notes}</Details>
         </div>
         {footer}
       </div>;
     }
     const body = (
-      <div className="result-body" tabIndex={reader ? 0 : undefined} aria-label={reader ? "阅读内容" : undefined}>
+      <div className="result-body" tabIndex={separateTools ? 0 : undefined} aria-label={separateTools ? "阅读内容" : undefined}>
         {extract ? (reader ? original : <Section icon="lines" title={label}>{original}</Section>) : <>
           {blocks && toggleBlock
             ? <ImageTranslation blocks={blocks} language={result.targetLanguage} open={openBlocks} toggle={toggleBlock} />
             : <p className="translation" lang={result.targetLanguage} aria-label="译文"
                 data-short={result.translation.length <= 48}>{result.translation}</p>}
-          {expanded && <>
+          <Details open={expanded}>
             <Section icon="lines" title={label}
-              tools={reader && <SourceTools text={result.sourceText} spokenInFooter={speechText} />}>
+              tools={separateTools && <SourceTools text={result.sourceText} spokenInFooter={speechText} />}>
               {original}
             </Section>
             {notes}
-          </>}
+          </Details>
         </>}
       </div>
     );
+    if (passage) return <div className="explanation passage">{body}{footer}</div>;
     return (
       <div className={reader ? "explanation reader" : "explanation"}>
         {reader ? <>
@@ -162,7 +185,7 @@ export default function ExplanationResultContent({
             {pin}
           </div>
           {body}
-        </> : <div className="result-top">{body}{pin}</div>}
+        </> : <div className="result-top">{body}{imageMode && pin}</div>}
         {footer}
       </div>
     );
@@ -171,10 +194,8 @@ export default function ExplanationResultContent({
   const word = result.kind === "word";
   const title = word ? result.headword : result.learningTargetText;
   const meanings = word ? result.basicMeanings : [result.basicMeaning];
-  const primary = result.contextMeaning || meanings.join("；");
-  const otherMeanings = result.contextMeaning
-    ? meanings.filter(meaning => meaning !== primary).join("；")
-    : "";
+  const primary = primaryMeaning(result);
+  const otherMeanings = meanings.filter(meaning => meaning !== primary).join("；");
 
   return (
     <div className="explanation">
@@ -184,11 +205,11 @@ export default function ExplanationResultContent({
           {word && result.phonetic && <span className="phonetic">{result.phonetic}</span>}
           {word && result.partOfSpeech && <span className="part-of-speech">{result.partOfSpeech}</span>}
         </header>
-        {pin}
+        {imageMode && pin}
       </div>
       <div className="result-body">
         {primary !== title && <p className="primary-meaning" lang={result.reverse ? undefined : result.targetLanguage}>{primary}</p>}
-        {expanded && <>
+        <Details open={expanded}>
         {!lookup && result.sourceSentence && (
           <div className="context">
             <BilingualText en={result.sourceSentence} zh={result.sourceSentenceZh} term={highlightText} />
@@ -215,7 +236,7 @@ export default function ExplanationResultContent({
               <BilingualText key={index} en={item.en} zh={item.zh} term={highlightText} />)}
           </Section>
         )}
-        </>}
+        </Details>
       </div>
       {footer}
     </div>

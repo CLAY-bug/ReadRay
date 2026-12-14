@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { lookupContext, tokens } from "../reading";
+import { lookupContext, tokens, wholeWords } from "../reading";
 import Icon from "./Icon";
 import { playSpeech, type SpeechStatus } from "../speech";
 
@@ -83,54 +83,118 @@ export function SourceTools({ text, spokenInFooter }: {text: string; spokenInFoo
   </>;
 }
 
+function textOffset(el: HTMLElement, node: Node, offset: number) {
+  const before = document.createRange();
+  before.selectNodeContents(el);
+  before.setEnd(node, offset);
+  return before.toString().length;
+}
+
 export function Source({ text, lookup, spokenInFooter, onPhrase }: {
   text: string; lookup?: Lookup; spokenInFooter?: string; onPhrase?: (phrase?: Phrase) => void;
 }) {
   const [phrase, setPhrase] = useState<Phrase>();
   const update = onPhrase ?? setPhrase;
   const source = useRef<HTMLParagraphElement>(null);
+  const drag = useRef<{ x: number; y: number; start: number; end: number; first?: number; last?: number } | null>(null);
   const words = useMemo(() => lookup ? tokens(text) : [], [text, !!lookup]);
   const lang = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? "ja" :
     /\p{Script=Hangul}/u.test(text) ? "ko" : undefined;
-  function selected() {
-    const range = window.getSelection();
+
+  // 落在词内就取整词，落在空白或标点上则只记边界，向哪侧拖就选哪侧。
+  function hit(e: MouseEvent) {
     const el = source.current;
-    if (!el || !range || range.isCollapsed || !el.contains(range.anchorNode) || !el.contains(range.focusNode)) return;
-    const term = range.toString().trim();
-    if (!term || term.length > 4096 || !/\p{L}/u.test(term)) return;
-    const before = range.getRangeAt(0).cloneRange();
-    before.selectNodeContents(el);
-    const start = range.getRangeAt(0);
-    before.setEnd(start.startContainer, start.startOffset);
-    const offset = text.indexOf(term, before.toString().length);
-    if (offset >= 0) return {term, start: offset};
+    if (!el || !(e.target instanceof HTMLElement) || !el.contains(e.target)) return;
+    const word = words[Number(e.target.dataset.word)];
+    if (word) return {start: word.index, end: word.index + word.text.length};
+    const caret = document.caretPositionFromPoint?.(e.clientX, e.clientY);
+    if (!caret || !el.contains(caret.offsetNode)) return;
+    const offset = textOffset(el, caret.offsetNode, caret.offset);
+    return {start: offset, end: offset};
+  }
+
+  function selected() {
+    const selection = window.getSelection();
+    const el = source.current;
+    if (!el || !selection || selection.isCollapsed || !el.contains(selection.anchorNode) || !el.contains(selection.focusNode)) return;
+    const range = selection.getRangeAt(0);
+    const from = textOffset(el, range.startContainer, range.startOffset);
+    const raw = range.toString();
+    const term = raw.trim();
+    if (term.length <= 4096 && /\p{L}/u.test(term)) return { term, start: from + raw.indexOf(term) };
   }
   useEffect(() => {
-    const clear = () => {
+    if (!lookup) return;
+    const change = () => {
       const selection = window.getSelection();
       if (!selection || selection.isCollapsed || !source.current?.contains(selection.anchorNode) ||
           !source.current?.contains(selection.focusNode)) update(undefined);
     };
-    document.addEventListener("selectionchange", clear);
+    const finish = () => {
+      if (!drag.current) return;
+      drag.current = null;
+      update(selected());
+    };
+    const move = (e: MouseEvent) => {
+      const held = drag.current;
+      if (!held) return;
+      if (!(e.buttons & 1)) return finish();
+      if (held.first === undefined && Math.hypot(e.clientX - held.x, e.clientY - held.y) < 4) return;
+      const el = source.current;
+      const focus = hit(e);
+      if (!el || !focus) return;
+      const bounds = wholeWords(words, Math.min(held.start, focus.start), Math.max(held.end, focus.end));
+      if (held.first === bounds?.first && held.last === bounds?.last) return;
+      held.first = bounds?.first;
+      held.last = bounds?.last;
+      // 每个词对应一个 span。直接调整原生选区，让高亮、复制和查词完全一致。
+      const selection = window.getSelection();
+      if (!bounds) return selection?.removeAllRanges();
+      const left = el.children[bounds.first].firstChild!;
+      const right = el.children[bounds.last].firstChild!;
+      const length = words[bounds.last].text.length;
+      if (held.start <= focus.start) {
+        selection?.setBaseAndExtent(left, 0, right, length);
+      } else {
+        selection?.setBaseAndExtent(right, length, left, 0);
+      }
+    };
+    document.addEventListener("selectionchange", change);
+    document.addEventListener("mousemove", move);
+    document.addEventListener("mouseup", finish);
+    window.addEventListener("blur", finish);
     return () => {
-      document.removeEventListener("selectionchange", clear);
+      drag.current = null;
+      document.removeEventListener("selectionchange", change);
+      document.removeEventListener("mousemove", move);
+      document.removeEventListener("mouseup", finish);
+      window.removeEventListener("blur", finish);
       update(undefined);
     };
-  }, [update, text]);
+  }, [update, text, words]);
   if (!lookup) return <p className="source" lang={lang}>{text}</p>;
   function drill(term: string, index: number) {
     if (index >= 0) lookup?.(term, lookupContext(text, term, index));
   }
   return <div className="drill">
-    <p className="source" lang={lang} ref={source} onMouseUp={() => update(selected())} onKeyUp={() => update(selected())}>
+    <p className="source" lang={lang} ref={source} onMouseDown={e => {
+      if (e.button !== 0) return;
+      const anchor = hit(e.nativeEvent);
+      if (!anchor || !words.length) return;
+      drag.current = { x: e.clientX, y: e.clientY, ...anchor };
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+    }} onMouseUp={() => { if (!drag.current) update(selected()); }}
+      onKeyUp={() => update(selected())}>
       {words.map(({text: term, index},i) =>
         <Fragment key={index}>
           {text.slice(i ? words[i-1].index + words[i-1].text.length : 0, index)}
-          <span role="button" tabIndex={0}
+          {/\p{L}/u.test(term) ? <span role="button" tabIndex={0} data-word={i}
             onKeyDown={e => {
               if (!e.repeat && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); drill(term, index); }
             }}
             onClick={() => { if (window.getSelection()?.isCollapsed) drill(term,index); }}>{term}</span>
+            : <span data-word={i}>{term}</span>}
         </Fragment>)}
       {text.slice(words.length ? words[words.length-1].index + words[words.length-1].text.length : 0)}
     </p>

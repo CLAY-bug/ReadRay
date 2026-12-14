@@ -1,11 +1,13 @@
 use crate::{pinned_cards, selection, tauri_err, windows_uia};
 use tauri::{Emitter, LogicalSize, WebviewWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+    GetCursorPos, GetForegroundWindow, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_SHOWNOACTIVATE,
 };
 
 #[cfg(target_os = "windows")]
-const ANCHORED_OVERLAY_GAP: f64 = 4.0;
+// 加上 .overlay 的 10px 透明阴影留边，可见间距约为 11 个逻辑像素。
+const ANCHORED_OVERLAY_GAP: f64 = 1.0;
 #[cfg(target_os = "windows")]
 const ANCHORED_OVERLAY_MARGIN: f64 = 8.0;
 #[cfg(target_os = "windows")]
@@ -21,6 +23,10 @@ const ANCHORED_OVERLAY_MIN_HEIGHT: f64 = 48.0;
 pub struct Placement {
     above: bool,
     max_height: f64,
+    // 只传选区到工作区边缘的可用空间，让前端在变形时也能沿用窗口的边界约束。
+    left_room: f64,
+    right_room: f64,
+    vertical_room: f64,
 }
 
 #[cfg(target_os = "windows")]
@@ -29,6 +35,7 @@ fn place_anchored_overlay_window(
     requested_size: LogicalSize<f64>,
     anchor_rect: &windows_uia::ScreenRect,
     moved: bool,
+    min_text_room: Option<f64>,
 ) -> Result<Placement, String> {
     let anchor_center_x = anchor_rect.x + anchor_rect.width / 2.0;
     let anchor_center_y = anchor_rect.y + anchor_rect.height / 2.0;
@@ -63,7 +70,6 @@ fn place_anchored_overlay_window(
     let max_height =
         (f64::from(work_area.size.height) * ANCHORED_OVERLAY_MAX_HEIGHT_RATIO).max(1.0);
     let width = requested_width.min(max_width).round().max(1.0) as u32;
-    let height = requested_height.min(max_height).round().max(1.0) as u32;
 
     let work_left = f64::from(work_area.position.x);
     let work_top = f64::from(work_area.position.y);
@@ -73,9 +79,24 @@ fn place_anchored_overlay_window(
     let x = (anchor_center_x - f64::from(width) / 2.0).clamp(work_left + margin, max_x);
 
     let preferred_bottom = anchor_rect.y + anchor_rect.height + gap;
-    let preferred_top = anchor_rect.y - gap - f64::from(height);
     // Choose the same side for the capsule and the expanded result.
     let above = !moved && anchor_center_y > (work_top + work_bottom) / 2.;
+    let vertical_room = if above {
+        anchor_rect.y - gap - work_top - margin
+    } else {
+        let start = if moved {
+            anchor_rect.y
+        } else {
+            preferred_bottom
+        };
+        work_bottom - margin - start
+    };
+    // 缓存命中、探测转为正文及跨屏拖动时，前端尚没有当前显示器的剩余空间。
+    let limit = min_text_room.map_or(max_height, |min| {
+        max_height.min(vertical_room.max(min * scale_factor))
+    });
+    let height = requested_height.min(limit).round().max(1.0) as u32;
+    let preferred_top = anchor_rect.y - gap - f64::from(height);
     let (x, y) = if moved {
         (
             anchor_rect.x.clamp(work_left + margin, max_x),
@@ -111,6 +132,9 @@ fn place_anchored_overlay_window(
     Ok(Placement {
         above,
         max_height: max_height / scale_factor,
+        left_room: (anchor_center_x - work_left - margin) / scale_factor,
+        right_room: (work_right - margin - anchor_center_x) / scale_factor,
+        vertical_room: vertical_room / scale_factor,
     })
 }
 
@@ -149,6 +173,7 @@ pub fn show_anchored_measurement_window(
         LogicalSize::new(ANCHORED_OVERLAY_MIN_WIDTH, ANCHORED_OVERLAY_MIN_HEIGHT),
         anchor_rect,
         false,
+        None,
     )?;
     window.set_always_on_top(true).map_err(tauri_err)?;
     window.set_ignore_cursor_events(true).map_err(tauri_err)?;
@@ -158,6 +183,60 @@ pub fn show_anchored_measurement_window(
     Ok(())
 }
 
+// WebView2 与宿主交换焦点时也会发送 Focused(false)，此时前台 HWND 没有变。
+pub fn is_foreground(window: &tauri::Window) -> bool {
+    window
+        .hwnd()
+        .is_ok_and(|hwnd| hwnd == unsafe { GetForegroundWindow() })
+}
+
+#[tauri::command]
+pub fn move_overlay(
+    window: WebviewWindow,
+    id: u64,
+    grab_x: f64,
+    grab_y: f64,
+) -> Result<(), String> {
+    let label = window.label();
+    if !pinned_cards::is_pinned_card_window(label) {
+        pinned_cards::ensure_active_overlay_window(&window)?;
+    }
+    selection::presentation_anchor(label, id, false)?;
+    let hwnd = window.hwnd().map_err(tauri_err)?;
+    if hwnd != unsafe { GetForegroundWindow() } {
+        return Err("selection_cancelled".into());
+    }
+    // WebView 保持指针捕获。物理屏幕坐标不受负原点或跨屏时 CSS 坐标切换的影响。
+    let mut cursor = Default::default();
+    unsafe { GetCursorPos(&mut cursor) }.map_err(tauri_err)?;
+    let scale = window.scale_factor().map_err(tauri_err)?;
+    let x = cursor.x - (grab_x * scale).round() as i32;
+    let y = cursor.y - (grab_y * scale).round() as i32;
+    let size = window.outer_size().map_err(tauri_err)?;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+        )
+    }
+    .map_err(tauri_err)?;
+    selection::remember_drag(
+        label,
+        id,
+        windows_uia::ScreenRect {
+            x: x.into(),
+            y: y.into(),
+            width: size.width.into(),
+            height: size.height.into(),
+        },
+    )
+}
+
 #[tauri::command]
 pub fn present_overlay(
     window: WebviewWindow,
@@ -165,35 +244,33 @@ pub fn present_overlay(
     width: f64,
     height: f64,
     editing: bool,
-    moved: bool,
     probing: bool,
+    min_text_room: Option<f64>,
 ) -> Result<Placement, String> {
     let pinned = pinned_cards::is_pinned_card_window(window.label());
-    let selection_anchor = if pinned {
-        None
-    } else {
+    if !pinned {
         pinned_cards::ensure_active_overlay_window(&window)?;
-        Some(selection::presentation_anchor(id, probing)?)
-    };
+    }
+    let (mut anchor, moved) = selection::presentation_anchor(window.label(), id, probing)?;
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return Err("卡片尺寸无效。".into());
     }
-    let anchor = if let Some(anchor) = selection_anchor.filter(|_| !moved) {
-        anchor
-    } else {
+    if pinned && !moved {
         let pos = window.outer_position().map_err(tauri_err)?;
-        windows_uia::ScreenRect {
+        anchor = windows_uia::ScreenRect {
             x: pos.x.into(),
             y: pos.y.into(),
             width: 1.,
             height: 1.,
-        }
-    };
+        };
+        selection::remember_drag(window.label(), id, anchor.clone())?;
+    }
     let placement = place_anchored_overlay_window(
         &window,
         LogicalSize::new(width, height),
         &anchor,
         pinned || moved,
+        min_text_room,
     )?;
     if !pinned {
         // The source must remain foreground until UIA has finished reading.

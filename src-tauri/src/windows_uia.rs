@@ -13,8 +13,8 @@ use windows::Win32::System::Ole::{
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
     IUIAutomationTextPattern2, IUIAutomationTextRange, IUIAutomationTreeWalker,
-    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Document,
-    TextUnit_Paragraph, UIA_TextPattern2Id, UIA_TextPatternId,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    TextUnit_Document, TextUnit_Paragraph, UIA_TextPattern2Id, UIA_TextPatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
@@ -381,19 +381,17 @@ unsafe fn try_capture_selection(
     for index in 0..selection_count {
         let range = unsafe { selection.GetElement(index) }
             .map_err(|error| format!("读取第 {index} 个 UIA 选区失败：{error}"))?;
-        let selected_text = text_from_range(&range, MAX_SELECTED_TEXT_CHARS)?;
-        if !selected_text
-            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{fffc}'))
-            .is_empty()
-        {
+        let raw = raw_text_from_range(&range, MAX_SELECTED_TEXT_CHARS)?;
+        let selected_text = raw.trim_matches(ignore_boundary);
+        if !selected_text.is_empty() {
             if context_text.is_none() {
-                if let Ok(context) = context_from_range(&range, selection_count == 1) {
+                if let Ok(context) = context_from_range(&range, &raw, selection_count == 1) {
                     context_text = context.context_text;
                     minimal_context = context.minimal_context;
                 }
             }
-            selected_parts.push(selected_text);
-            rectangles.extend(bounding_rectangles(&range).unwrap_or_default());
+            rectangles.extend(text_rectangles(&range, &raw, selected_text));
+            selected_parts.push(selected_text.to_owned());
         }
     }
 
@@ -422,14 +420,12 @@ struct CapturedContext {
 
 fn context_from_range(
     range: &IUIAutomationTextRange,
+    selected: &str,
     has_single_selection: bool,
 ) -> Result<CapturedContext, String> {
-    let selected = raw_text_from_range(range, MAX_SELECTED_TEXT_CHARS).ok();
-    let use_document_context = selected.as_deref().is_some_and(|text| {
-        let selected = clean_model_context(text);
-        matches!(classify_query_type(&selected), Ok(QueryType::Word))
-            && is_context_sensitive_word(&selected)
-    });
+    let query = clean_model_context(selected);
+    let use_document_context = matches!(classify_query_type(&query), Ok(QueryType::Word))
+        && is_context_sensitive_word(&query);
     let context_range =
         unsafe { range.Clone() }.map_err(|error| format!("复制 UIA 选区失败：{error}"))?;
     if use_document_context {
@@ -451,11 +447,11 @@ fn context_from_range(
 
     let before = prefix_text_from_ranges(&context_range, range).ok();
     let after = suffix_text_from_ranges(&context_range, range).ok();
-    let minimal_context = match (selected.as_deref(), before.as_deref(), after.as_deref()) {
-        (Some(selected), Some(before), Some(after)) => {
+    let minimal_context = match (before.as_deref(), after.as_deref()) {
+        (Some(before), Some(after)) => {
             derive_minimal_context(selected, &context, before, after, has_single_selection)
         }
-        _ => fallback_minimal_context(&context, selected.as_deref()),
+        _ => fallback_minimal_context(&context, Some(selected)),
     };
 
     Ok(CapturedContext {
@@ -516,13 +512,16 @@ fn derive_minimal_context(
         return None;
     }
 
-    let selected = clean_model_context(selected_text);
+    // Windows 双击选词经常把词尾空格一起选中。查询时去掉两端空白，
+    // 拼回原句时要保留它们，否则相邻的两个词会合并成一个查词目标。
+    let selection = normalize_model_context_fragment(selected_text);
+    let selected = selection.trim();
     let prefix = normalize_model_context_fragment(prefix_text);
     let suffix = normalize_model_context_fragment(suffix_text);
     let exact_position = has_single_selection
         && !selected.is_empty()
         && clean_model_context(&format!("{prefix_text}{selected_text}{suffix_text}")) == paragraph;
-    let Ok(query_type) = classify_query_type(&selected) else {
+    let Ok(query_type) = classify_query_type(selected) else {
         return Some(paragraph);
     };
 
@@ -536,10 +535,10 @@ fn derive_minimal_context(
             }
         }
         QueryType::Word | QueryType::Phrase => {
-            if query_type == QueryType::Word && is_context_sensitive_word(&selected) {
+            if query_type == QueryType::Word && is_context_sensitive_word(selected) {
                 return Some(bounded_context_window(
                     &paragraph,
-                    &selected,
+                    &selection,
                     &prefix,
                     &suffix,
                     exact_position,
@@ -553,7 +552,7 @@ fn derive_minimal_context(
             };
             let prefix_part = &prefix[sentence_start.unwrap_or(0)..];
             // 若选区已经包含句末标点，不再向右取下一句。词内的点（如 node.js）不算句末。
-            let lookup = lookup_text(&selected);
+            let lookup = lookup_text(selected);
             let (_, trailing) = selected.split_once(lookup).unwrap_or_default();
             let suffix_part = if trailing.contains(['。', '！', '？', '.', '!', '?']) {
                 ""
@@ -563,8 +562,8 @@ fn derive_minimal_context(
                 };
                 &suffix[..end.unwrap_or(suffix.len())]
             };
-            let sentence = clean_model_context(&format!("{prefix_part}{selected}{suffix_part}"));
-            if sentence.contains(&selected) {
+            let sentence = clean_model_context(&format!("{prefix_part}{selection}{suffix_part}"));
+            if sentence.contains(selected) {
                 Some(sentence)
             } else {
                 Some(paragraph)
@@ -760,6 +759,119 @@ fn ascii_period_is_reliable(text: &str, byte_index: usize) -> bool {
     !(1..=3).contains(&token.len())
 }
 
+fn ignore_boundary(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200b}' | '\u{fffc}')
+}
+
+// 浏览器选到段尾换行时，UIA 可能把下一块网页内容的起点也算进矩形。
+// 只移动副本的端点。不同提供程序的字符单位不完全相同，必须回读确认没有丢字。
+fn trimmed_range(
+    range: &IUIAutomationTextRange,
+    raw: &str,
+    text: &str,
+) -> Option<IUIAutomationTextRange> {
+    if raw == text {
+        return None;
+    }
+    let leading = raw.chars().take_while(|&c| ignore_boundary(c)).count() as i32;
+    let trailing = raw
+        .chars()
+        .rev()
+        .take_while(|&c| ignore_boundary(c))
+        .count() as i32;
+    let copy = unsafe { range.Clone() }.ok()?;
+    for (endpoint, count) in [
+        (TextPatternRangeEndpoint_Start, leading),
+        (TextPatternRangeEndpoint_End, -trailing),
+    ] {
+        if count != 0 {
+            unsafe { copy.MoveEndpointByUnit(endpoint, TextUnit_Character, count) }.ok()?;
+        }
+    }
+    (raw_text_from_range(&copy, MAX_SELECTED_TEXT_CHARS).ok()? == text).then_some(copy)
+}
+
+fn text_rectangles(range: &IUIAutomationTextRange, raw: &str, text: &str) -> Vec<ScreenRect> {
+    let trimmed = trimmed_range(range, raw, text);
+    let visible = trimmed.as_ref().unwrap_or(range);
+    let mut rects = bounding_rectangles(visible).unwrap_or_default();
+    if rects.is_empty() && trimmed.is_some() {
+        return bounding_rectangles(range).unwrap_or_default();
+    }
+    if rects.len() > 1 {
+        // 网页还可能返回相邻元素的非空矩形。用真实字符定位首尾行，
+        // 中间的行、列和段落都保留，不用行距或光标所在端推断选择方向。
+        if let (Some(start), Some(end)) = (
+            edge_character(visible, text, false),
+            edge_character(visible, text, true),
+        ) {
+            // 页面在几次跨进程读取中重排时，重新取得整组坐标，不能混用两帧。
+            if !rects.iter().any(|r| contains_center(r, &start))
+                || !rects.iter().any(|r| contains_center(r, &end))
+            {
+                rects = bounding_rectangles(visible).unwrap_or(rects);
+            }
+            retain_text_rows(&mut rects, &start, &end);
+        }
+    }
+    rects
+}
+
+fn edge_character(range: &IUIAutomationTextRange, text: &str, last: bool) -> Option<ScreenRect> {
+    let (moving, fixed, step) = if last {
+        (
+            TextPatternRangeEndpoint_Start,
+            TextPatternRangeEndpoint_End,
+            -1,
+        )
+    } else {
+        (
+            TextPatternRangeEndpoint_End,
+            TextPatternRangeEndpoint_Start,
+            1,
+        )
+    };
+    let glyph = unsafe { range.Clone() }.ok()?;
+    unsafe {
+        glyph.MoveEndpointByRange(moving, range, fixed).ok()?;
+        glyph
+            .MoveEndpointByUnit(moving, TextUnit_Character, step)
+            .ok()?;
+    }
+    let value = raw_text_from_range(&glyph, 16).ok()?;
+    let matches = if last {
+        text.ends_with(&value)
+    } else {
+        text.starts_with(&value)
+    };
+    if value.is_empty() || !matches {
+        return None;
+    }
+    let parts = bounding_rectangles(&glyph).ok()?;
+    if last {
+        parts.first().cloned()
+    } else {
+        parts.last().cloned()
+    }
+}
+
+fn contains_center(r: &ScreenRect, glyph: &ScreenRect) -> bool {
+    let x = glyph.x + glyph.width / 2.;
+    let y = glyph.y + glyph.height / 2.;
+    (r.x..=r.x + r.width).contains(&x) && (r.y..=r.y + r.height).contains(&y)
+}
+
+fn retain_text_rows(rects: &mut Vec<ScreenRect>, start: &ScreenRect, end: &ScreenRect) {
+    let first = rects.iter().position(|r| contains_center(r, start));
+    let last = rects.iter().rposition(|r| contains_center(r, end));
+    if let (Some(first), Some(last)) = (first, last) {
+        if first <= last {
+            rects.truncate(last + 1);
+            rects.drain(..first);
+        }
+    }
+}
+
 fn bounding_rectangles(range: &IUIAutomationTextRange) -> Result<Vec<ScreenRect>, String> {
     let safe_array = OwnedSafeArray(
         unsafe { range.GetBoundingRectangles() }
@@ -844,7 +956,7 @@ fn union_rectangles(rectangles: &[ScreenRect]) -> Option<ScreenRect> {
 mod tests {
     use super::{
         clean_model_context, derive_minimal_context, normalize_text, reliable_previous_sentence,
-        union_rectangles, ScreenRect,
+        retain_text_rows, union_rectangles, ScreenRect,
     };
 
     use super::{retry_selection, WindowsUiaCapture};
@@ -935,6 +1047,44 @@ mod tests {
     }
 
     #[test]
+    fn trims_only_rows_outside_verified_text_endpoints() {
+        let row = |y| ScreenRect {
+            x: -850.,
+            y,
+            width: 400.,
+            height: 24.,
+        };
+        let glyph = |y| ScreenRect {
+            width: 8.,
+            ..row(y)
+        };
+        let mut lines = vec![row(18.), row(70.), row(100.), row(130.), row(330.)];
+        retain_text_rows(&mut lines, &glyph(70.), &glyph(130.));
+        let bounds = union_rectangles(&lines).unwrap();
+        assert_eq!((bounds.y, bounds.height), (70., 84.));
+        assert_eq!(lines.len(), 3);
+        retain_text_rows(&mut lines, &glyph(100.), &glyph(100.));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].y, 100.);
+    }
+
+    #[test]
+    fn preserves_paragraph_gaps_and_unconfirmed_or_reversed_bounds() {
+        let row = |y| ScreenRect {
+            x: 40.,
+            y,
+            width: 200.,
+            height: 26.,
+        };
+        let mut lines = vec![row(20.), row(75.), row(400.)];
+        for (start, end) in [(20., 400.), (400., 20.), (75., 700.)] {
+            retain_text_rows(&mut lines, &row(start), &row(end));
+            assert_eq!(lines.len(), 3);
+            assert_eq!(union_rectangles(&lines).unwrap().height, 406.);
+        }
+    }
+
+    #[test]
     fn unions_selection_rectangles() {
         let result = union_rectangles(&[
             ScreenRect {
@@ -983,6 +1133,19 @@ mod tests {
             phrase.as_deref(),
             Some("The migration is still in progress!")
         );
+    }
+
+    #[test]
+    fn selection_whitespace_separates_words_without_adding_spaces_between_scripts() {
+        for (selected, prefix, suffix, expected) in [
+            ("Portugal ", "", "made a change.", "Portugal made a change."),
+            (" bank ", "The", "closed.", "The bank closed."),
+            (" large market", "A", " opened.", "A large market opened."),
+            ("模型", "这个", "很好。", "这个模型很好。"),
+        ] {
+            let sentence = derive_minimal_context(selected, expected, prefix, suffix, true);
+            assert_eq!(sentence.as_deref(), Some(expected));
+        }
     }
 
     #[test]

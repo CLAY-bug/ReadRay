@@ -61,7 +61,7 @@ export default function Tooltip() {
     let x = Math.max(left, Math.min(center - width / 2, right - width));
     let y = below;
     let side = "below";
-    if (above >= 8 && (!fitsBelow || anchor.matches(".pin"))) {
+    if (above >= 8 && (!fitsBelow || (!stage && anchor.matches(".pin")))) {
       y = above;
       side = "above";
     } else if (!fitsBelow && rect.left - width - 10 >= left) {

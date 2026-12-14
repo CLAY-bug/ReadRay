@@ -265,6 +265,23 @@ pub(crate) fn parse_explanation_card_content(
             "learningTargetText".to_string(),
             serde_json::Value::String(normalize_english_learning_target(&input.query_text)?),
         );
+        // 模型转抄原句时偶尔漏掉词间空格。只有逐字一致时才用本地原文恢复空白，
+        // 不把用于缩写辨义的整段上下文替换到单句位置。
+        if let (Some(context), Some(sentence)) = (
+            input.context_text.as_deref(),
+            object.get("sourceSentence").and_then(Value::as_str),
+        ) {
+            let context = context.trim();
+            if context != sentence
+                && context.chars().count() <= 1200
+                && context
+                    .split_whitespace()
+                    .flat_map(str::chars)
+                    .eq(sentence.split_whitespace().flat_map(str::chars))
+            {
+                object.insert("sourceSentence".into(), json!(context));
+            }
+        }
     }
     normalize_model_query_type(object, expected_query_type, query_direction);
     normalize_optional_fields(object);
@@ -453,14 +470,14 @@ fn explanation_card_system_prompt(
   "sourceText": "market",
   "learningTargetText": "market",
   "headword": "market",
-  "partOfSpeech": "noun / verb",
+  "partOfSpeech": "noun",
   "phonetic": "/ˈmɑːrkɪt/",
-  "basicMeanings": ["市场", "推广；销售"],
-  "contextMeaning": null,
-  "sourceSentence": null,
-  "sourceSentenceZh": null,
+  "basicMeanings": ["市场", "销路"],
+  "contextMeaning": "市场",
+  "sourceSentence": "Demand in the local market grew.",
+  "sourceSentenceZh": "当地市场的需求增长了。",
   "phrases": [{ "phrase": "market share", "meaning": "市场份额" }],
-  "nearMeanings": [{ "term": "promote", "meaning": "强调宣传和推广" }],
+  "nearMeanings": [],
   "examples": [{ "en": "The company entered a new market.", "zh": "这家公司进入了一个新市场。" }]
 }
 
@@ -469,12 +486,13 @@ Word rules:
 - Treat a single hyphenated compound such as round-trip as a word. Keep the hyphen and use queryType "word" with basicMeanings.
 - Standalone uppercase abbreviations, acronyms, initialisms, and code/product identifiers are word-like entries. Always use queryType "word" for them; never invent "abbreviation", "acronym", or "initialism" as a queryType.
 - For a context-sensitive abbreviation or identifier, inspect all of contextText, including later sentences and other occurrences of the token. Use a later, more specific role, product, organization, or domain clue to resolve the selected token when one is present; do not default to the most common expansion or report that the meaning is unknown when the context provides such a clue.
-- Prefer the contextual sense. contextMeaning is allowed only with nonblank contextText (max 800 chars).
-- Copy the contextual sentence that best supports the resolved sense, even when it is later than the selected occurrence. sourceSentence may appear without sourceSentenceZh.
+- Use context silently to choose the sense and part of speech. With nonblank contextText, contextMeaning is ONE direct equivalent of the selected word alone. Otherwise omit it. Never translate surrounding modifiers, retell the sentence, explain your reasoning, or add usage notes in parentheses.
+- For Chinese glosses, usually 2–6 characters suffice. Keep necessary precision for technical terms. Use the established name alone for proper nouns. Examples: bank in "river bank" → 河岸, bank in "open a bank account" → 银行, actually in "it is actually cheaper" → 其实, France → 法国. Never write “在上下文中指…” or “这里表示…”.
+- Copy verbatim from contextText the sentence that best supports the resolved sense, even when it is later than the selected occurrence. Preserve spaces between words. Without contextText, omit contextMeaning, sourceSentence and sourceSentenceZh. sourceSentence may appear without sourceSentenceZh.
 - Provide sourceSentenceZh (max 2400) only when sourceSentence (max 1200) contains no Chinese characters at all (a pure English/Latin sentence). If sourceSentence contains any Chinese characters, including mixed text with terms such as Rust/generation or GLM Coding, sourceSentenceZh must be null. sourceSentenceZh is never allowed without sourceSentence.
 - partOfSpeech and phonetic may be null. Code identifiers such as anchorRect should normally use null phonetic.
-- basicMeanings requires 1-4 concise Chinese meanings (max 400 chars each).
-- phrases and nearMeanings have at most 3 useful items each; examples have at most 2 bilingual items and may be empty.
+- basicMeanings: put the chosen short Chinese equivalent first. Without context put the most common sense first. One sense per item; add other common, distinct meanings only if useful (1–4 items).
+- Prefer one short example for the chosen sense. Skip examples that repeat the source. Omit unnecessary examples and related terms for names. At most 3 phrases, 3 nearMeanings and 2 bilingual examples.
 - Omit optional content rather than fabricate it."#
         }
         QueryType::Phrase => {
@@ -492,7 +510,7 @@ Word rules:
 
 Phrase rules:
 - sourceText is the selected text. Explain it as one semantic unit; basicMeaning is required (max 400 chars).
-- contextMeaning is allowed only with nonblank contextText (max 800 chars).
+- Only with nonblank contextText, give contextMeaning as the natural translation of the whole selected phrase alone, without commentary about the context.
 - composition is optional (max 800 chars) and only explains useful structure or usage.
 - Copy a useful contextual sentence when present. sourceSentence may appear without sourceSentenceZh.
 - Provide sourceSentenceZh (max 2400) only when sourceSentence (max 1200) contains no Chinese characters at all (a pure English/Latin sentence). If sourceSentence contains any Chinese characters, including mixed text with terms such as Rust/generation or GLM Coding, sourceSentenceZh must be null. sourceSentenceZh is never allowed without sourceSentence.
@@ -541,7 +559,7 @@ Paragraph rules:
     let direction_rules = match query_direction {
         QueryDirection::Multilingual(target) => {
             let fields = match query_type {
-                QueryType::Word => r#"必填 basicMeanings（1 到 4 个简明译义的字符串数组）。可选 partOfSpeech、phonetic、contextMeaning、phrases（最多 3 项，每项含 phrase 和 meaning）、nearMeanings（最多 3 项，每项含 term 和 meaning）、examples。保留连字符、缩写与代码标识符，按完整上下文中的具体领域、产品或角色线索辨义，包括后文线索。日语单词可在 phonetic 给出假名读音。"#,
+                QueryType::Word => r#"必填 basicMeanings（1 到 4 个译义，首项为当前义，无语境则为常用义，每项只写一个义项）。可选 partOfSpeech、phonetic、contextMeaning、phrases（最多 3 项，每项含 phrase 和 meaning）、nearMeanings（最多 3 项，每项含 term 和 meaning）、examples。保留连字符、缩写与代码标识符，按完整上下文中的具体领域、产品或角色线索辨义，包括后文线索。contextMeaning 只给所选词本身最贴切的一个译法，通常用一个词或短语，专名只给通行译名，术语保留必要精度。不要复述原句、说明语境或加括号讲用法。例句不要重复原句。日语单词可在 phonetic 给出假名读音。"#,
                 QueryType::Phrase => "必填 basicMeaning（整段选区的完整译义）。可选 contextMeaning、composition、examples。不要拆成多个单词解释。",
                 QueryType::Sentence => "必填 translation（选区完整译文）。可选 explanation、keyPoints（最多 3 项，每项含 expression 和 meaning）。",
                 QueryType::Paragraph => "必填 translation（完整译文，保留段落和换行）。可选 summary、keyPoints（最多 5 项，每项含 expression 和 meaning）。",
@@ -1045,6 +1063,32 @@ mod tests {
             card,
             ExplanationCard::Word { ref headword, .. } if headword == "FDE"
         ));
+    }
+
+    #[test]
+    fn word_card_restores_original_spacing_only_for_the_same_sentence() {
+        let response = json!({
+            "queryType": "word", "headword": "Portugal", "basicMeanings": ["葡萄牙"],
+            "sourceSentence": "Portugalmade a change.", "sourceSentenceZh": "葡萄牙作出了改变。"
+        });
+        let capture = input("Portugal", Some("Portugal made a change."));
+        let card = parse_explanation_card_content(&capture, &response.to_string()).unwrap();
+        assert!(
+            matches!(card, ExplanationCard::Word { source_sentence: Some(s), .. }
+            if s == "Portugal made a change.")
+        );
+
+        let mut response = response;
+        response["sourceSentence"] = json!("Portugal made a change.");
+        let capture = input(
+            "Portugal",
+            Some("A separate sentence. Portugal made a change."),
+        );
+        let card = parse_explanation_card_content(&capture, &response.to_string()).unwrap();
+        assert!(
+            matches!(card, ExplanationCard::Word { source_sentence: Some(s), .. }
+            if s == "Portugal made a change.")
+        );
     }
 
     #[test]

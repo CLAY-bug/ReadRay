@@ -18,6 +18,83 @@ after(() => vite.close());
 const { default: Content } = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
 const { mapExplanationCard, preferredAnchoredWidth } = await vite.ssrLoadModule("/src/explanationViewModel.ts");
 const { Shortcut, default: Settings } = await vite.ssrLoadModule("/src/components/SettingsPage.tsx");
+const { heightTransition } = await vite.ssrLoadModule("/src/cardMotion.ts");
+
+test("顶部按下和轻微抖动不算拖动，四个逻辑像素开始移动", async () => {
+  const { default: DragHandle, dragStarted } = await vite.ssrLoadModule("/src/components/DragHandle.tsx");
+  assert.equal(dragStarted(0, 0), false);
+  assert.equal(dragStarted(2, -3), false);
+  assert.equal(dragStarted(-4, 0), true);
+  assert.equal(dragStarted(3, 3), true);
+  const handle = renderToStaticMarkup(createElement(DragHandle, {id: 1, onMoved() {}}));
+  assert.doesNotMatch(handle, /data-hint|title=/);
+  assert.equal(handle.match(/<i>/g)?.length, 3);
+});
+
+test("文字结果只在底栏显示一个图钉，查词时仍可操作", () => {
+  for (const kind of ["word", "phrase", "sentence", "paragraph"]) {
+    const result = {kind, sourceText:"bank", headword:"bank", learningTargetText:"bank",
+      basicMeanings:["银行"], basicMeaning:"银行", translation:"银行", examples:[], phrases:[], nearMeanings:[], keyPoints:[]};
+    const props = {result, toggle() {}, lookup() {}, pin:createElement("button", {className:"pin"})};
+    for (const expanded of [true, false]) {
+      const html = renderToStaticMarkup(createElement(Content, {...props, expanded}));
+      assert.equal(html.match(/class="pin"/g)?.length, 1);
+      assert.match(html, /result-tools.*tool speech.*复制译文.*class="pin".*tool opener/s);
+    }
+    const pending = renderToStaticMarkup(createElement(Content, {...props, activity:"正在查词"}));
+    assert.match(pending, /lookup-tools.*class="pin".*正在查词/);
+  }
+});
+
+test("卡片从当前可见高度起步，回弹不超过 4px，收起快于展开", () => {
+  for (const [from, to] of [[145.5, 602], [365.25, 145.5], [123, 145.5]]) {
+    const { frames } = heightTransition(from, to);
+    assert.equal(frames[0].height, from + "px");
+    assert.equal(frames.at(-1).height, to + "px");
+    const extra = parseFloat(frames[1].height) - to;
+    assert.equal(Math.sign(extra), Math.sign(to - from));
+    assert.ok(Math.abs(extra) <= Math.min(4, Math.abs(to - from) * .02));
+  }
+  assert.ok(heightTransition(420, 140).duration < heightTransition(140, 420).duration);
+});
+
+test("详细释义和收起共用按钮，只有当前动作对读屏可见", () => {
+  const result = mapExplanationCard({
+    queryType: "word", sourceText: "book", headword: "book", learningTargetText: "book",
+    basicMeanings: ["书"], phrases: [], nearMeanings: [], examples: [{en: "A book.", zh: "一本书。"}],
+  });
+  const renderState = expanded => renderToStaticMarkup(createElement(Content, { result, expanded, toggle() {} }));
+  const compact = renderState(false);
+  assert.match(compact, /aria-expanded="false".*aria-hidden="false">详细释义.*aria-hidden="true">收起/);
+  assert.doesNotMatch(compact, /class="details"|一本书/);
+  const full = renderState(true);
+  assert.match(full, /aria-expanded="true".*aria-hidden="true">详细释义.*aria-hidden="false">收起/);
+  assert.match(full, /class="details".*一本书/);
+});
+
+test("长搭配和例句在首次展示时就预留行宽，短词卡保持紧凑", () => {
+  const card = { kind: "word", phrases: [], examples: [] };
+  assert.equal(preferredAnchoredWidth(card), 344);
+  assert.equal(preferredAnchoredWidth({ ...card, phrases: [{ phrase: "network troubleshooting" }] }), 408);
+  assert.equal(preferredAnchoredWidth({ ...card, examples: [{ en: "The manual includes a troubleshooting section." }] }), 408);
+  assert.equal(preferredAnchoredWidth({ ...card, kind: "phrase" }), 364);
+});
+
+test("文字浮窗按选区或拖动后的空间限高，贴边保留最小阅读区，图片保持原限制", async () => {
+  const { anchoredHeight } = await vite.ssrLoadModule("/src/useOverlay.ts");
+  for (const kind of ["word", "phrase", "sentence", "paragraph"]) {
+    const view = { stage: "result", result: { kind } };
+    assert.equal(anchoredHeight(677, view, 432.8), 432);
+    assert.equal(anchoredHeight(162, view, 432.8), 162);
+    assert.equal(anchoredHeight(677, view, 992), 677);
+    assert.equal(anchoredHeight(677, view, 125), 180);
+    assert.equal(anchoredHeight(677, view, 252.4), 252);
+    assert.equal(anchoredHeight(677, view, 125, 286), 286);
+    assert.equal(anchoredHeight(677, view), 677);
+  }
+  assert.equal(anchoredHeight(677, {stage:"result", imageMode:"translate"}, 432.8), 677);
+  assert.equal(anchoredHeight(677, {stage:"input"}, 432.8), 677);
+});
 
 function render(card) {
   const result = mapExplanationCard(card);
@@ -38,6 +115,36 @@ test("单词浮窗按阅读顺序展示语境、搭配、辨析和例句", () =>
   assert.match(html, /browser.*braʊzər.*noun.*浏览器.*试试这个 <strong>browser<\/strong>.*浏览者.*常见搭配.*近义辨析.*例句.*打开浏览器/);
   assert.doesNotMatch(html, /不应重复显示/);
   assert.doesNotMatch(html, /浏览器；浏览者/);
+});
+
+test("单词首屏和复制共用一个直接译义，保留语境辨义和必要的术语限定", async () => {
+  const { readingActions } = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+  for (const [headword, basicMeanings, contextMeaning, expected] of [
+    ["actually", ["事实上", "实际上"], "实际上（用于纠正或强调真实情况，此处指税率偏高）", "实际上"],
+    ["opportunity", ["机会", "时机"], "在上下文中指一个国家简化公司注册时存在的巨大有利条件", "机会"],
+    ["Portugal", ["葡萄牙"], "指葡萄牙这个国家，在上下文中作为吸引人才的主体", "葡萄牙"],
+    ["bank", ["银行", "河岸"], "这里指河岸。", "河岸"],
+    ["bank", ["银行", "河岸"], "在这句话中，指的是河岸，而非银行。", "河岸"],
+    ["port", ["港口"], "端口（网络）", "端口（网络）"],
+    ["representation", ["表示"], "上下文表示学习", "上下文表示学习"],
+    ["round-trip", ["往返"], "一次完整的模型请求与响应", "一次完整的模型请求与响应"],
+    ["market", ["市场", "销路"], undefined, "市场"],
+  ]) {
+    const result = mapExplanationCard({ queryType: "word", headword, sourceText: headword, learningTargetText: headword,
+      basicMeanings, contextMeaning, phrases: [], nearMeanings: [], examples: [] });
+    const display = expanded => renderToStaticMarkup(createElement(Content, {result, expanded}));
+    const compact = display(false);
+    assert.equal(compact.match(/class="primary-meaning"[^>]*>([^<]+)/)?.[1], expected);
+    assert.equal(readingActions(result).output, expected);
+    assert.doesNotMatch(compact, /class="meanings"/);
+    const full = display(true);
+    assert.doesNotMatch(full, /这里指|在上下文中|用于纠正/);
+    for (const meaning of basicMeanings) assert.ok(full.includes(meaning));
+  }
+  const market = mapExplanationCard({queryType: "word", headword: "market", sourceText: "market",
+    learningTargetText: "market", basicMeanings: ["市场；市集", "市场"], phrases: [], nearMeanings: [], examples: []});
+  assert.deepEqual(market.basicMeanings, ["市场", "市集"]);
+  assert.equal(readingActions(market).output, "市场");
 });
 
 test("短语与长文本优先显示译文，原文按纯文本渲染", () => {
@@ -168,7 +275,27 @@ test("流程图、菜单和表格直接展示，保留方向、重复项、空�
   assert.doesNotMatch(plain.html,/<thead>/);
 });
 
-test("只有展开的长文超过屏幕可用高度时才切换布局，短句与精简卡保持原样", async () => {
+test("长句和段落的译文始终使用同一排版，图钉和查词操作留在正文外", () => {
+  for (const kind of ["sentence", "paragraph"]) {
+    const result = { kind, sourceText: "An example sentence for reading. ".repeat(5),
+      translation: "这是一组测试译文。".repeat(8), keyPoints: [{expression:"reading", meaning:"阅读"}] };
+    const view = (expanded, reading, activity) => renderToStaticMarkup(createElement(Content, {
+      result, expanded, reading, activity, lookup() {}, toggle() {}, pin: createElement("button", {className:"pin"}),
+    }));
+    const compact = view(false, false), full = view(true, true);
+    assert.equal(full, view(true, false));
+    assert.equal(compact.split("</p>")[0], full.split("</p>")[0]);
+    for (const html of [compact, full]) {
+      assert.match(html, /class="explanation passage".*class="result-body".*class="translation".*result-tools.*class="pin"/);
+      assert.doesNotMatch(html, /reading-head|class="result-top"/);
+    }
+    assert.doesNotMatch(compact, /复制原文|关键表达/);
+    assert.match(full, /复制原文.*关键表达.*reading-lookup.*收起/);
+    assert.match(view(true, false, createElement("div", {}, "正在查词")), /class="pin".*正在查词/);
+  }
+});
+
+test("超高的图片内容可切换阅读布局，短句与精简卡保持原样", async () => {
   const { readingCandidate } = await vite.ssrLoadModule("/src/explanationViewModel.ts");
   const { needsReadingLayout } = await vite.ssrLoadModule("/src/useOverlay.ts");
   const short = imageSentence({sourceText:"今日はいい天気です。", translation:"今天天气很好。"});
@@ -229,6 +356,30 @@ test("查词保留技术标识、连字符，按点击位置提取同词所在�
     ["round-trip",".NET","C++","C#","HTTP/2","foo_bar","don’t"]);
 });
 
+test("拖选从两端补全整词，正反向一致，保留词间标点和原始位置", async () => {
+  const { wholeWords } = await vite.ssrLoadModule("/src/reading.ts");
+  function selection(text, from, to) {
+    const bounds = wholeWords(tokens(text), from, to);
+    return bounds && text.slice(bounds.start, bounds.end);
+  }
+  const text = "Portugal made the fatal mistake of moving.";
+  assert.equal(selection(text, 4, 26), "Portugal made the fatal mistake");
+  assert.equal(selection(text, 26, 4), "Portugal made the fatal mistake");
+  assert.equal(selection(text, 2, 5), "Portugal");
+  assert.equal(selection(text, 3, 3), undefined);
+  assert.equal(selection(text, 8, 9), undefined);
+  assert.equal(selection(text, 8, 14), "made");
+  const mixed = "Use .NET, C++\nand HTTP/2. Don’t split café.";
+  assert.equal(selection(mixed, 5, 22), ".NET, C++\nand HTTP/2");
+  assert.equal(selection(mixed, 28, mixed.length), "Don’t split café");
+  assert.equal(selection("GPT 6.3 was released", 1, 6), "GPT 6.3");
+  assert.equal(selection("in 2020", 1, 5), "in 2020");
+  const repeated = "A bank. The river bank.";
+  const range = wholeWords(tokens(repeated), 19, 21);
+  assert.equal(range.start, repeated.lastIndexOf("bank"));
+  assert.equal(lookupContext(repeated, "bank", range.start), "The river bank.");
+});
+
 test("目标语言仅提供自动和中英日韩，切换本地设置时同步更新预览", async t => {
   const { readTargetLanguage, languages } = await vite.ssrLoadModule("/src/language.ts");
   const previous = globalThis.window;
@@ -277,14 +428,16 @@ test("三种示例语言都有完整的单词和长句，切换译文不改变�
           assert.equal(language === target ? result.translation : result.sourceText, speech);
           outputs.add(result.translation);
         }
-        const props = { result, previewSpeech: speech, toggle: () => {} };
+        const props = { result, previewSpeech: speech, toggle: () => {}, pin:createElement("button", {className:"pin"}) };
         const html = renderToStaticMarkup(createElement(Content, props));
+        assert.match(html, /result-tools.*离线播放.*复制译文.*class="pin".*tool opener/s);
         if (kind === "sentence") {
           const compact = renderToStaticMarkup(createElement(Content, { ...props, expanded: false }));
           for (const view of [compact, html]) {
             assert.ok(view.includes(result.sourceText) && view.includes(result.translation));
             assert.ok(view.indexOf(result.sourceText) < view.indexOf(result.translation));
-            assert.match(view, /复制原文.*复制译文/s);
+            assert.doesNotMatch(view, /复制原文|preview-original-tools/);
+            assert.match(view, /result-tools.*复制译文.*class="pin"/s);
           }
           assert.match(compact, /aria-expanded="false".*详细解析/s);
           assert.doesNotMatch(compact, /class="supplement"/);

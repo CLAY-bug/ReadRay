@@ -100,7 +100,7 @@ export async function readPaste() {
 
 // Preserve technical names such as C++, C#, HTTP/2, foo_bar, .NET and round-trip.
 export function tokens(text: string) {
-  const pattern = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々]+|[\p{Script=Hangul}]+|\.?[a-zA-Z0-9_]+(?:[./'’_-][a-zA-Z0-9_]+)*(?:\+\+|#)?/gu;
+  const pattern = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々]+|[\p{Script=Hangul}]+|\.?[\p{Script=Latin}\p{M}0-9_]+(?:[./'’_-][\p{Script=Latin}\p{M}0-9_]+)*(?:\+\+|#)?/gu;
   const words: { text: string; index: number }[] = [];
   const Segmenter = (Intl as typeof Intl & {Segmenter?: new (lang: string, opts: {granularity: string}) =>
     {segment: (text: string) => Iterable<{segment: string; index: number; isWordLike: boolean}>}}).Segmenter;
@@ -113,9 +113,21 @@ export function tokens(text: string) {
       for (const part of segmenter.segment(token)) {
         if (part.isWordLike) words.push({text: part.segment, index: index + part.index});
       }
-    } else if (/\p{L}/u.test(token)) words.push({text: token, index});
+    } else if (/[\p{L}\d]/u.test(token)) words.push({text: token, index});
   }
   return words;
+}
+
+// DOM Range 和分词位置均使用 UTF-16 偏移。保留词之间原有的空格、换行和标点。
+export function wholeWords(words: ReturnType<typeof tokens>, from: number, to: number) {
+  const lo = Math.min(from, to);
+  const hi = Math.max(from, to);
+  if (lo === hi) return;
+  const first = words.findIndex(w => w.index + w.text.length > lo);
+  if (first < 0 || words[first].index >= hi) return;
+  let last = first;
+  while (last + 1 < words.length && words[last + 1].index < hi) last++;
+  return { first, last, start: words[first].index, end: words[last].index + words[last].text.length };
 }
 
 export function lookupContext(source: string, term: string, index: number) {
