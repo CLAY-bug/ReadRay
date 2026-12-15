@@ -7,12 +7,12 @@ type Placement = {
   leftRoom?: number; rightRoom?: number; verticalRoom?: number;
 };
 type Frame = Placement & { id: number; width: number; height: number; stage?: string; moveRevision: number };
-type Content = { stage: string; imageMode?: string };
+type Content = { stage: string; imageResult?: boolean };
 
 // 划词结果在选区所在侧展开，超过可用空间就滚动正文，避免展开到一半整张卡开始反向移动。
 // 空间过小时只向内挪到能看到标题、正文和工具栏的位置。
 export function anchoredHeight(height: number, content: Content | null, room?: number, minimum = 180) {
-  if (content?.stage !== "result" || content.imageMode || room === undefined) return height;
+  if (content?.stage !== "result" || content.imageResult || room === undefined) return height;
   return Math.min(height, Math.max(minimum, Math.floor(room)));
 }
 
@@ -76,7 +76,7 @@ export function useOverlay(card: RefObject<HTMLElement | null>, id: number, widt
       const before = previous.current;
       const same = before?.id === id;
       if (relayoutOnly && same && before.width === width && Math.abs(before.height - height) < .5) return;
-      const sameAnchor = same && before.moveRevision === moveRevision && before.stage !== "probing";
+      const sameAnchor = same && before.moveRevision === moveRevision;
       const placement = sameAnchor ? before : { above: false, maxHeight: Infinity };
       const frame: Frame = { ...placement, id, width, height, stage: content?.stage, moveRevision };
       // 截图阅读布局只判断一次。普通划词的译文始终沿用首次展示的布局。
@@ -103,9 +103,9 @@ export function useOverlay(card: RefObject<HTMLElement | null>, id: number, widt
         if (!alive) return;
         previous.current = frame;
         void invoke<Placement>("present_overlay", {
-          id, width: width + 2 * inset, height: windowHeight, editing: content?.stage === "input", probing: content?.stage === "probing",
+          id, width: width + 2 * inset, height: windowHeight, editing: content?.stage === "input",
           result: content?.stage === "result",
-          minTextRoom: content?.stage === "result" && !content.imageMode ? minTextRoom : null,
+          minTextRoom: content?.stage === "result" && !content.imageResult ? minTextRoom : null,
         }).then(placement => {
           if (!alive || previous.current !== frame) return;
           Object.assign(frame, placement);

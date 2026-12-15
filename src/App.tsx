@@ -5,6 +5,7 @@ import ExplanationResultContent from "./components/ExplanationResultContent";
 import Capture from "./components/Capture";
 import DragHandle from "./components/DragHandle";
 import Icon from "./components/Icon";
+import Launcher, { launcherWidth } from "./components/Launcher";
 import Tooltip from "./components/Tooltip";
 import { Copy } from "./components/ReadingTools";
 import { mapExplanationCard, preferredAnchoredWidth, readingCandidate, type ExplanationResult } from "./explanationViewModel";
@@ -14,14 +15,13 @@ import { useAppIcon } from "./appIcon";
 import { languages, readTargetLanguage, useTargetLanguage, type ResolvedLanguage } from "./language";
 import { useOverlay } from "./useOverlay";
 import { reduceMotion, snapshotWaiting } from "./cardMotion";
-import { directCaptureEnabled, saveDirectCapture, shouldTranslateCapture, fromFile, fromScreen, imageSentence, readPaste, type Area, type ImageMode,
-  type Picture, type Reading } from "./reading";
+import { shouldTranslateCapture, fromFile, fromScreen, imageSentence, readPaste, type Area, type Picture, type Reading } from "./reading";
 import { Requests, Tickets, needsSettings, retryLabel, waitLabel, type Job, type Ticket } from "./interaction";
 
-type Answer = { stage: "result"; result: ExplanationResult; imageMode?: ImageMode; expanded: boolean; openBlocks?: number[]; scroll?: number };
+type Answer = { stage: "result"; result: ExplanationResult; imageResult?: boolean; expanded: boolean; openBlocks?: number[]; scroll?: number };
 type Activity = { stage: "loading"; job: Job; origin?: Answer } |
   { stage: "error"; job?: Job; origin?: Answer; message: string; recovered?: string };
-type View = Answer | { stage: "tools" | "capture" | "input" | "probing" } |
+type View = Answer | { stage: "tools" | "capture" | "input" } |
   { stage: "photo"; picture: Picture } | Activity;
 
 function Waiting({ job, cancel }: {job: Job; cancel: () => void}) {
@@ -45,9 +45,8 @@ function widthOf(view: View | null) {
   switch (view?.stage) {
     case "result": return preferredAnchoredWidth(view.result);
     case "photo": return 408;
-    case "probing": return 176;
     case "loading": return view.job.kind === "image" ? 192 : 176;
-    case "tools": return 304;
+    case "tools": return launcherWidth;
     default: return 368;
   }
 }
@@ -61,10 +60,7 @@ export default function Translation() {
   const [parent, setParent] = useState<Answer>();
   const [draft,setDraft] = useState("");
   const [pinned,setPinned] = useState(false);
-  const [fixed,setFixed] = useState(false);
   const [editor,setEditor] = useState(false);
-  const [saved,setSaved] = useState(false);
-  const [direct, setDirect] = useState(directCaptureEnabled);
   const [notice,setNotice] = useState("");
   const [drag,setDrag] = useState(false);
   const [moveRevision, setMoveRevision] = useState(0);
@@ -144,14 +140,13 @@ export default function Translation() {
     try {
       let answer: Answer;
       if (job.kind === "image") {
-        const raw = await invoke<Reading>("read_image",{id,revision:n,image:job.picture.data,mode:job.mode,targetLanguage});
+        const raw = await invoke<Reading>("read_image",{id,revision:n,image:job.picture.data,targetLanguage});
         if (!requests.current(n)) return;
         if (raw.issue) {
           setView({stage:"error",job,message:raw.issue,recovered:raw.sourceText});
           return;
         }
-        answer = {stage:"result",expanded:false,result:imageSentence(raw),
-          imageMode: job.mode};
+        answer = {stage:"result",expanded:false,result:imageSentence(raw),imageResult:true};
       } else {
         const result = await invoke<{card: ExplanationCard; targetLanguage: ResolvedLanguage}>(
           "translate_selection", {id, revision:n, query:job.query, context:job.context, targetLanguage});
@@ -176,19 +171,17 @@ export default function Translation() {
     } finally { requests.finish(n); }
   }, [requests]);
 
-  const grab = useCallback(async (desktop?:Area, points?:number[], sendDirectly = false) => {
+  const grab = useCallback(async (desktop: Area, points: number[], sendDirectly: boolean) => {
     const n = requests.next();
     setMoveRevision(0);
     setNotice("");
-    setSaved(!desktop);
     try {
       const buffer = await invoke<ArrayBuffer>("grab_region",{id:current.current,desktop,points});
       if (!requests.current(n)) return;
       const picture = fromScreen(buffer);
-      if (shouldTranslateCapture(desktop, sendDirectly)) {
-        void run({kind:"image", mode:"translate", picture});
+      if (shouldTranslateCapture(sendDirectly)) {
+        void run({kind:"image", picture});
       } else {
-        setDirect(directCaptureEnabled());
         setView({stage:"photo", picture});
       }
     } catch(e) {
@@ -204,9 +197,8 @@ export default function Translation() {
       if (!active || !ticket || !tickets.accept(ticket)) return;
       if (current.current !== ticket.id) clear();
       current.current = ticket.id;
-      setFixed(ticket.fixed); setEditor(ticket.editor); setSaved(false);
+      setEditor(ticket.editor);
       if (ticket.entry === "selection") void run({kind:"text"});
-      else if (ticket.entry === "fixed") void grab();
       else setView({stage:ticket.entry});
     }
     const overlay = getCurrentWindow();
@@ -219,7 +211,7 @@ export default function Translation() {
     ]);
     void handlers.then(consume).catch(() => {});
     return () => { active=false; void handlers.then(list => list.forEach(off => off())); };
-  }, [clear,pinned,run,grab,tickets]);
+  }, [clear,pinned,run,tickets]);
 
   function back() {
     if (pinning.current || closing.current) return;
@@ -293,14 +285,6 @@ export default function Translation() {
     };
   }, [canPaste,view?.stage]);
 
-  async function remember() {
-    const id = current.current;
-    try {
-      await invoke("remember_region",{id,enabled:!saved});
-      if (current.current === id) {setFixed(!saved); setSaved(!saved);}
-    } catch(e) { if (current.current === id) setNotice(String(e)); }
-  }
-
   async function pin() {
     if (pinning.current || closing.current) return;
     if (pinned) { close(); return; }
@@ -321,7 +305,7 @@ export default function Translation() {
   const display = result ?? view;
   const reading = useOverlay(card,id,widthOf(display),view?.stage === "loading" && !result && view.job.kind === "text" && !draft,
     moveRevision, display, theme + notice + String(editor && !draft) + (result && activity?.stage || ""), close,
-    capsule, motionReduced, !!result?.imageMode && readingCandidate(result.result, result.expanded, result.imageMode === "extract"));
+    capsule, motionReduced, !!result?.imageResult && readingCandidate(result.result, result.expanded));
 
   // Restore the exact place in the source, including the long-reader layout.
   useLayoutEffect(() => {
@@ -348,8 +332,11 @@ export default function Translation() {
   const retry = (job: Job) => <button className="primary" data-hint={job.kind === "image" ? "将此图片重新发送给 DeepSeek" : undefined}
     aria-description={job.kind === "image" ? "将此图片重新发送给 DeepSeek" : undefined}
     onClick={() => void run(job,activity?.origin)}><Icon name="retry" />{retryLabel(job)}</button>;
-  const title = (label: string) => <header className="compose-title">
-    <i className="fold"/>{label}
+  const title = (label: string, returnToInput = false) => <header className="compose-title">
+    {returnToInput
+      ? <button className="tool" onClick={edit} aria-label="返回输入" data-hint="返回输入"><Icon name="back"/></button>
+      : <i className="fold"/>}
+    {label}
     <button className="tool" onClick={close} aria-label="关闭" data-hint="关闭"><Icon name="close"/></button>
   </header>;
   return <>
@@ -363,13 +350,7 @@ export default function Translation() {
       }}>
       <DragHandle id={id} onMoved={() => setMoveRevision(value => value + 1)} />
       {notice && <p className="error" role="alert">{notice}</p>}
-      {view.stage === "tools" && <div className="launcher">
-        <i className="fold"/>
-        <button className="tool" onClick={shoot}><Icon name="scan"/>截图</button>
-        <button className="tool" onClick={edit}><Icon name="edit"/>输入</button>
-        <button className="tool" onClick={() => void stagePaste(readPaste)}><Icon name="paste"/>粘贴</button>
-        {fixed && <button className="tool" data-hint="重新截取固定区域" aria-label="重新截取固定区域" onClick={() => void grab()}><Icon name="retry"/></button>}
-      </div>}
+      {view.stage === "tools" && <Launcher capture={shoot} input={edit} paste={() => void stagePaste(readPaste)} />}
       {view.stage === "input" && <>
         {title(language === "auto" ? "多语种翻译" : "译为" + languages[language])}
         {editor && !draft && <button className="tool editor" onClick={() => void stagePaste(() => invoke<string>("read_editor",{id}))}>
@@ -390,29 +371,14 @@ export default function Translation() {
         </div>
       </>}
       {view.stage === "photo" && <>
-        {title(view.picture.shot ? "框选预览" : "图片预览")}
+        {title(view.picture.shot ? "框选预览" : "图片预览", !view.picture.shot)}
         <img className="photo" src={view.picture.data} width={view.picture.width} height={view.picture.height}
           alt="待发送的图片" />
-        <div className="photo-options">
-          <small>{view.picture.width} × {view.picture.height}</small>
-          {view.picture.shot && <button className="tool" aria-pressed={saved} onClick={remember}>
-            <Icon name={saved ? "check" : "scan"} size={14}/>{saved ? "已记住区域" : "记住区域"}</button>}
-          <button className="tool" onClick={view.picture.shot ? shoot : edit}>{view.picture.shot ? "重选" : "返回输入"}</button>
-        </div>
-        <p className="disclosure"><Icon name="shield" size={15}/>选择以下操作会将这张图片发送给 DeepSeek。</p>
-        {view.picture.shot && <label className="direct-option">
-          <input type="checkbox" checked={direct} onChange={e => {
-            try { saveDirectCapture(e.target.checked); setDirect(e.target.checked); }
-            catch { setNotice("无法保存截图偏好。"); }
-          }}/>
-          下次框选直接发送给 DeepSeek 翻译
-        </label>}
-        <div className="actions">
-          {(["extract","translate"] as const).map(mode =>
-            <button key={mode} className={mode === "translate" ? "primary" : ""}
-              onClick={() => void run({kind:"image",mode,picture:view.picture})}>
-              {mode === "extract" ? "只取字" : language === "auto" ? "翻译" : "译为" + languages[language]}
-            </button>)}
+        <div className="photo-actions">
+          <p className="disclosure"><Icon name="shield" size={15}/>图片将发送给 DeepSeek</p>
+          <button className="primary" onClick={() => void run({kind:"image",picture:view.picture})}>
+            {language === "auto" ? "翻译" : "译为" + languages[language]}
+          </button>
         </div>
       </>}
       {result && (
@@ -436,11 +402,10 @@ export default function Translation() {
               </div>
             </>}
           </div>}
-          imageMode={result.imageMode} back={parent ? back : undefined} lookup={(query,context) => {
+          imageResult={result.imageResult} back={parent ? back : undefined} lookup={(query,context) => {
             void run({kind:"text",query,context},result);
           }}/>
       )}
-      {view.stage === "probing" && <div className="waiting" role="status"><i className="fold" />正在读取选区</div>}
       {!result && view.stage === "loading" && <Waiting job={view.job} cancel={back}/>}
       {!result && view.stage === "error" && <>
         <p className="failure" role="alert"><Icon name="alert" size={18} />{view.message}</p>

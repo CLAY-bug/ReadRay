@@ -188,8 +188,8 @@ export function isLongText(result: SentenceExplanationResult | ParagraphExplanat
 }
 
 // 图片内容需要在实测超高时切换至带标题的阅读布局。
-export function readingCandidate(result: ExplanationResult, expanded: boolean, extract: boolean) {
-  if (result.kind === "sentence" && result.blocks?.length && !extract) return true;
-  if ((!expanded && !extract) || (result.kind !== "sentence" && result.kind !== "paragraph")) return false;
+export function readingCandidate(result: ExplanationResult, expanded: boolean) {
+  if (result.kind === "sentence" && result.blocks?.length) return true;
+  if (!expanded || (result.kind !== "sentence" && result.kind !== "paragraph")) return false;
   return isLongText(result);
 }

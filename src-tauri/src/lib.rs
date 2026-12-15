@@ -115,7 +115,7 @@ pub fn run() {
             selection::cancel_request,
             capture::begin_capture,
             capture::grab_region,
-            capture::remember_region,
+            capture::capture_elements,
             overlay::present_overlay,
             overlay::move_overlay,
             overlay::hide_overlay,

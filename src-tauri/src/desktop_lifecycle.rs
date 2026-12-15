@@ -8,6 +8,12 @@ pub enum ShortcutPhase {
     Released,
 }
 
+// 设置页是独立的内容窗口，和截图遮罩、翻译浮窗属于同一进程。
+pub(crate) fn settings_hwnd(app: &AppHandle) -> Option<usize> {
+    let window = app.get_webview_window("settings")?;
+    window.hwnd().ok().map(|hwnd| hwnd.0 as usize)
+}
+
 #[tauri::command]
 pub async fn open_settings(app: AppHandle) -> Result<(), String> {
     let window = if let Some(window) = app.get_webview_window("settings") {
@@ -31,11 +37,16 @@ pub async fn open_settings(app: AppHandle) -> Result<(), String> {
         .build()
         .map_err(tauri_err)?;
         let _ = app_icon::get_app_icon(app.clone()).apply_window(&window);
-        if let Err(e) =
-            crate::advanced_shortcuts::install_webview_accelerator_recording(&app, "settings")
-        {
-            eprintln!("快捷键录制将仅使用键盘钩子：{e}");
-        }
+        // SetWindowSubclass 必须在创建设置窗口的 UI 线程上安装。
+        let owner = app.clone();
+        app.run_on_main_thread(move || {
+            if let Err(e) =
+                crate::advanced_shortcuts::install_webview_accelerator_recording(&owner, "settings")
+            {
+                eprintln!("快捷键录制将仅使用键盘钩子：{e}");
+            }
+        })
+        .map_err(tauri_err)?;
         window
     };
     window.unminimize().map_err(tauri_err)?;
@@ -54,9 +65,8 @@ pub fn show_settings(app: &AppHandle) {
 
 pub fn setup_tray(app: &tauri::App) -> Result<(), String> {
     let menu = MenuBuilder::new(app)
-        .text("capture", "截图翻译 / 取字")
+        .text("capture", "截图翻译")
         .text("input", "输入或粘贴")
-        .text("fixed", "重新截取固定区域")
         .separator()
         .text("settings", "设置")
         .text("exit", "退出 ReadRay")
@@ -70,14 +80,6 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), String> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "capture" => crate::selection::launch(app, crate::selection::Entry::Capture),
             "input" => crate::selection::launch(app, crate::selection::Entry::Input),
-            "fixed" => crate::selection::launch(
-                app,
-                if crate::capture::has_fixed() {
-                    crate::selection::Entry::Fixed
-                } else {
-                    crate::selection::Entry::Capture
-                },
-            ),
             "settings" => show_settings(app),
             "exit" => app.exit(0),
             _ => {}

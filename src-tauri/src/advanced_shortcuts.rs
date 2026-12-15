@@ -24,7 +24,7 @@ mod platform {
     use std::time::{Duration, Instant};
     use tauri::{Emitter, Manager};
     use webview2_com::{
-        AcceleratorKeyPressedEventHandler,
+        AcceleratorKeyPressedEventHandler as AcceleratorHandler,
         Microsoft::Web::WebView2::Win32::{
             COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
             COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
@@ -36,8 +36,8 @@ mod platform {
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
             CallNextHookEx, GetMessageW, SetWindowsHookExW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
-            SC_KEYMENU, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-            WM_SYSKEYUP, WM_TIMER,
+            SC_KEYMENU, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY, WM_SYSCOMMAND,
+            WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
         },
     };
 
@@ -59,6 +59,7 @@ mod platform {
 
     enum EngineEvent {
         Trigger(ShortcutPhase),
+        SettingsTools(usize),
         Recorded(ShortcutRecordingResult),
     }
 
@@ -118,6 +119,8 @@ mod platform {
     struct HookState {
         runtime_enabled: bool,
         runtime_tracker: DoubleTapTracker,
+        settings_hwnd: Option<usize>,
+        settings_tracker: DoubleTapTracker,
         chrome: chrome_alt::MenuGuard,
         recording: Option<RecordingState>,
         pressed: HashSet<u32>,
@@ -176,6 +179,14 @@ mod platform {
         _subclass_id: usize,
         _reference_data: usize,
     ) -> LRESULT {
+        if message == WM_NCDESTROY {
+            if let Some(mut state) = ENGINE.get().and_then(|e| e.state.lock().ok()) {
+                if state.settings_hwnd == Some(hwnd.0 as usize) {
+                    state.settings_hwnd = None;
+                    state.settings_tracker.reset();
+                }
+            }
+        }
         if is_system_menu_command(message, wparam) && recording_or_system_menu_suppression_active()
         {
             return LRESULT(0);
@@ -192,6 +203,20 @@ mod platform {
                     match event {
                         EngineEvent::Trigger(phase) => {
                             crate::selection::handle_shortcut(&app, phase)
+                        }
+                        EngineEvent::SettingsTools(hwnd) => {
+                            // 等 WebView2 返回后再切换焦点，避免在按键回调内打开窗口。
+                            let owner = app.clone();
+                            let _ = app.run_on_main_thread(move || {
+                                if chrome_alt::foreground() == hwnd
+                                    && crate::desktop_lifecycle::settings_hwnd(&owner) == Some(hwnd)
+                                {
+                                    crate::selection::launch(
+                                        &owner,
+                                        crate::selection::Entry::Tools,
+                                    );
+                                }
+                            });
                         }
                         EngineEvent::Recorded(result) => {
                             if let Err(error) =
@@ -327,10 +352,12 @@ mod platform {
             ));
         }
 
+        let engine = engine(app);
+        let hwnd = hwnd.0 as usize;
         webview
-            .with_webview(|platform_webview| {
+            .with_webview(move |platform_webview| {
                 let controller = platform_webview.controller();
-                let handler = AcceleratorKeyPressedEventHandler::create(Box::new(|_, args| {
+                let handler = AcceleratorHandler::create(Box::new(move |_, args| {
                     let Some(args) = args else {
                         return Ok(());
                     };
@@ -346,17 +373,18 @@ mod platform {
                         return Ok(());
                     };
                     let virtual_key = normalize_webview_virtual_key(virtual_key, key_event_lparam);
-                    let handled = ENGINE
-                        .get()
-                        .is_some_and(|engine| process_input(engine, virtual_key, key_down, None));
-                    if handled {
-                        if matches!(
+                    let recorded = process_input(engine, virtual_key, key_down, None);
+                    if recorded
+                        && matches!(
                             kind,
                             COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
                                 | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP
-                        ) {
-                            arm_system_menu_suppression();
-                        }
+                        )
+                    {
+                        arm_system_menu_suppression();
+                    }
+                    let repeat = key_down && key_event_lparam & (1 << 30) != 0;
+                    if recorded || settings_alt(engine, hwnd, virtual_key, key_down, repeat) {
                         unsafe {
                             args.SetHandled(true)?;
                         }
@@ -368,9 +396,36 @@ mod platform {
                     unsafe { controller.add_AcceleratorKeyPressed(&handler, &mut token) }
                 {
                     eprintln!("READRAY_SHORTCUT_ACCELERATOR_INSTALL_ERROR={error}");
+                } else if let Ok(mut state) = engine.state.lock() {
+                    state.settings_hwnd = Some(hwnd);
+                    state.settings_tracker.reset();
                 }
             })
             .map_err(|error| format!("快捷键录制的 WebView2 监听安装失败：{error}"))
+    }
+
+    // 只有设置窗口由自己的 WebView2 识别双击。单独松开左 Alt 时阻止系统菜单。
+    fn settings_alt(engine: &Engine, hwnd: usize, key: u32, down: bool, repeat: bool) -> bool {
+        let Ok(mut state) = engine.state.lock() else {
+            return false;
+        };
+        if !state.runtime_enabled || state.recording.is_some() || state.settings_hwnd != Some(hwnd)
+        {
+            return false;
+        }
+        if down && key == VK_LMENU && state.pressed.iter().any(|vk| *vk != VK_LMENU) {
+            state.settings_tracker.reset();
+            return false;
+        }
+        let bare_release = key == VK_LMENU && !down && state.settings_tracker.down;
+        if state
+            .settings_tracker
+            .update(key, down, repeat, Instant::now())
+            == Some(ShortcutPhase::Released)
+        {
+            let _ = engine.sender.send(EngineEvent::SettingsTools(hwnd));
+        }
+        bare_release
     }
 
     fn process_input(
@@ -486,6 +541,11 @@ mod platform {
             if key_down && !repeat {
                 // Other keys cancel a pending single tap, including Alt+Tab.
                 let source = if left_alt { foreground() } else { 0 };
+                if left_alt && self.settings_hwnd == Some(source) {
+                    self.runtime_tracker.reset();
+                    self.chrome = Default::default();
+                    return (None, false);
+                }
                 if self.chrome.begin(source) {
                     self.runtime_tracker.reset();
                 }
@@ -625,6 +685,7 @@ mod platform {
         let mut state = engine.state.lock().map_err(|error| error.to_string())?;
         state.runtime_enabled = enabled;
         state.runtime_tracker.reset();
+        state.settings_tracker.reset();
         state.chrome = Default::default();
         Ok(())
     }
@@ -636,6 +697,7 @@ mod platform {
         let mut state = engine.state.lock().map_err(|error| error.to_string())?;
         state.chrome = Default::default();
         state.runtime_tracker.reset();
+        state.settings_tracker.reset();
         state.recording = Some(RecordingState {
             tracker: DoubleTapTracker::default(),
         });
@@ -658,6 +720,7 @@ mod platform {
             return Ok(());
         };
         let mut state = engine.state.lock().map_err(|error| error.to_string())?;
+        state.settings_tracker.reset();
         if state.recording.take().is_some() {
             let _ = engine
                 .sender
@@ -730,7 +793,7 @@ mod platform {
                     assert!(!result.cancelled);
                     assert_eq!(result.error, None);
                 }
-                EngineEvent::Trigger(_) => panic!("录制事件不应触发运行期快捷键"),
+                _ => panic!("录制事件不应触发运行期快捷键"),
             }
 
             let state = engine.state.lock().unwrap();
@@ -766,7 +829,7 @@ mod platform {
                     assert!(!result.cancelled);
                     assert_eq!(result.error, None);
                 }
-                EngineEvent::Trigger(_) => panic!("录制事件不应触发运行期快捷键"),
+                _ => panic!("录制事件不应触发运行期快捷键"),
             }
         }
 
@@ -838,6 +901,56 @@ mod platform {
             ));
             assert!(!is_system_menu_command(WM_KEYDOWN, WPARAM(0)));
             assert!(!is_system_menu_command(WM_SYSCOMMAND, WPARAM(0xF060)));
+        }
+
+        #[test]
+        fn settings_double_alt_uses_only_the_webview_and_respects_recording() {
+            let (sender, receiver) = mpsc::channel();
+            let engine = Engine {
+                state: Mutex::new(HookState {
+                    runtime_enabled: true,
+                    settings_hwnd: Some(42),
+                    ..Default::default()
+                }),
+                sender,
+                installed: AtomicBool::new(true),
+                start_lock: Mutex::new(()),
+            };
+            let input = KBDLLHOOKSTRUCT {
+                vkCode: VK_LMENU,
+                ..Default::default()
+            };
+            for down in [true, false, true, false] {
+                let (phase, handled) = engine.state.lock().unwrap().runtime_key(
+                    &input,
+                    down,
+                    false,
+                    Instant::now(),
+                    || 42,
+                    |_, _| None,
+                );
+                assert_eq!((phase, handled), (None, false));
+                assert_eq!(settings_alt(&engine, 42, VK_LMENU, down, false), !down);
+            }
+            assert!(matches!(
+                receiver.try_recv(),
+                Ok(EngineEvent::SettingsTools(42))
+            ));
+            for (key, down) in [
+                (VK_LMENU, true),
+                (0x20, true),
+                (0x20, false),
+                (VK_LMENU, false),
+            ] {
+                assert!(!settings_alt(&engine, 42, key, down, false));
+            }
+            engine.state.lock().unwrap().recording = Some(RecordingState {
+                tracker: Default::default(),
+            });
+            for down in [true, false, true, false] {
+                assert!(!settings_alt(&engine, 42, VK_LMENU, down, false));
+            }
+            assert!(receiver.try_recv().is_err());
         }
 
         #[test]

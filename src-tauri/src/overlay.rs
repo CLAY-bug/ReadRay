@@ -255,7 +255,7 @@ pub fn move_overlay(
     if !pinned_cards::is_pinned_card_window(label) {
         pinned_cards::ensure_active_overlay_window(&window)?;
     }
-    selection::presentation_anchor(label, id, false)?;
+    selection::presentation_anchor(label, id)?;
     let hwnd = window.hwnd().map_err(tauri_err)?;
     if hwnd != unsafe { GetForegroundWindow() } {
         return Err("selection_cancelled".into());
@@ -299,7 +299,6 @@ pub fn present_overlay(
     width: f64,
     height: f64,
     editing: bool,
-    probing: bool,
     min_text_room: Option<f64>,
     result: bool,
 ) -> Result<Placement, String> {
@@ -307,7 +306,7 @@ pub fn present_overlay(
     if !pinned {
         pinned_cards::ensure_active_overlay_window(&window)?;
     }
-    let (mut anchor, moved) = selection::presentation_anchor(window.label(), id, probing)?;
+    let (mut anchor, moved) = selection::presentation_anchor(window.label(), id)?;
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return Err("卡片尺寸无效。".into());
     }
@@ -330,11 +329,6 @@ pub fn present_overlay(
         result,
     )?;
     if !pinned {
-        // The source must remain foreground until UIA has finished reading.
-        if probing {
-            set_native_window_opacity(&window, u8::MAX)?;
-            return Ok(placement);
-        }
         let was_editing = selection::set_editing(id, editing)?;
         window.set_ignore_cursor_events(false).map_err(tauri_err)?;
         set_native_window_opacity(&window, u8::MAX)?;

@@ -304,7 +304,7 @@ export default function SettingsPage() {
             </summary>
             <dl>
               <dt>翻译数据</dt>
-              <dd>选区与必要语境会发送给 DeepSeek。固定区域、粘贴或拖入的图片仅在预览确认后发送。</dd>
+              <dd>选区与必要语境会发送给 DeepSeek。单击自动选区、粘贴或拖入的图片仅在预览确认后发送。</dd>
               <dt>语音服务</dt>
               <dd>预览示例离线播放。朗读优先使用已有音频，仅在合成时将朗读文字发给 DeepSeek TTS（海星女声），按字符计费。</dd>
               <dt>本地存储</dt>

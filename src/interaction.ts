@@ -1,39 +1,33 @@
 import type {TargetLanguage} from "./language";
-import type {ImageMode, Picture} from "./reading";
+import type {Picture} from "./reading";
 
 export type Job = {kind: "text"; query?: string; context?: string} |
-  {kind: "image"; picture: Picture; mode: ImageMode};
+  {kind: "image"; picture: Picture};
 
 export type Ticket = {
   id: number;
-  entry: "probing" | "selection" | "tools" | "input" | "capture" | "fixed";
-  fixed: boolean;
+  entry: "selection" | "tools" | "input" | "capture";
   editor: boolean;
 };
 
-// A slow UIA read can issue two tickets with the same id. Only the transition
-// from passive feedback to a usable selection or the launcher is valid.
+// 取词在后台完成，每次快捷键只接收一次最终结果。
 export class Tickets {
   private latest = 0;
-  private probe?: number;
 
-  accept({id, entry}: Ticket) {
-    if (id < this.latest || (id === this.latest &&
-        (this.probe !== id || (entry !== "selection" && entry !== "tools")))) return false;
+  accept({id}: Ticket) {
+    if (id <= this.latest) return false;
     this.latest = id;
-    this.probe = entry === "probing" ? id : undefined;
     return true;
   }
 
   hide(id: number) {
     this.latest = Math.max(this.latest, id);
-    if (this.probe === id) this.probe = undefined;
   }
 }
 
 function sameRequest(a: Job, b: Job) {
   return a.kind === "text" ? b.kind === "text" && a.query === b.query && a.context === b.context :
-    b.kind === "image" && a.picture === b.picture && a.mode === b.mode;
+    b.kind === "image" && a.picture === b.picture;
 }
 
 // Revision numbers also travel to Rust. Cancellation advances the revision
@@ -72,7 +66,7 @@ export class Requests {
 }
 
 export function retryLabel(job: Job) {
-  if (job.kind === "image") return job.mode === "extract" ? "重新取字" : "重译图片";
+  if (job.kind === "image") return "重译图片";
   return job.context ? "重新查词" : "重新翻译";
 }
 
@@ -81,6 +75,6 @@ export function needsSettings(message: string) {
 }
 
 export function waitLabel(job: Job) {
-  return job.kind === "image" ? (job.mode === "extract" ? "正在取字" : "识图翻译中") :
+  return job.kind === "image" ? "识图翻译中" :
     job.context ? "正在查词" : "正在翻译";
 }

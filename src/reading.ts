@@ -2,7 +2,6 @@ import type { ResolvedLanguage } from "./language";
 import type { SentenceExplanationResult } from "./explanationViewModel";
 
 export type Area = { x: number; y: number; width: number; height: number };
-export type ImageMode = "translate" | "extract";
 export type Picture = { data: string; width: number; height: number; shot: boolean };
 export type ImageBlock =
   | { type: "meta" | "title" | "heading" | "paragraph" | "list" | "menu" | "diagram" | "figure" | "aside"; text: string }
@@ -24,8 +23,8 @@ export function directCaptureEnabled() {
 export function saveDirectCapture(enabled: boolean) {
   window.localStorage.setItem(directKey, String(enabled));
 }
-export function shouldTranslateCapture(desktop: Area | undefined, direct: boolean) {
-  return desktop !== undefined && direct && directCaptureEnabled();
+export function shouldTranslateCapture(direct: boolean) {
+  return direct && directCaptureEnabled();
 }
 
 export function imageSentence(reading: Reading): SentenceExplanationResult {

@@ -1,6 +1,8 @@
-use crate::{overlay, pinned_cards, selection, tauri_err, vision, windows_uia::ScreenRect};
+use crate::{
+    desktop_lifecycle::settings_hwnd, overlay, pinned_cards, selection, tauri_err, vision,
+    windows_uia::ScreenRect,
+};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
 use tauri::{Manager, WebviewWindow};
 use windows::{
     core::BOOL,
@@ -19,7 +21,9 @@ use windows::{
     },
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+mod elements;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Area {
     x: i32,
     y: i32,
@@ -62,9 +66,10 @@ fn window_area(hwnd: HWND, frame: bool) -> Option<Area> {
             GetWindowRect(hwnd, &mut rect).ok()?;
         }
     }
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-    (width >= 48 && height >= 28).then_some(Area {
+    let width = rect.right.checked_sub(rect.left)?;
+    let height = rect.bottom.checked_sub(rect.top)?;
+    let min = if frame { (48, 28) } else { (16, 12) };
+    (width >= min.0 && height >= min.1).then_some(Area {
         x: rect.left,
         y: rect.top,
         width,
@@ -72,9 +77,34 @@ fn window_area(hwnd: HWND, frame: bool) -> Option<Area> {
     })
 }
 
-// 只在开始框选时取可见窗口和原生面板的几何信息，按 Z 序排列。
-// 不取窗口名称、正文或桌面像素，指针移动期间也不跨进程查询。
-fn capture_targets() -> Vec<Target> {
+fn target_bounds(hwnd: HWND, settings: Option<usize>) -> Option<Area> {
+    let bounds = window_area(hwnd, true)?;
+    let mut pid = 0;
+    let mut cloaked = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if hwnd == GetShellWindow()
+            || (pid == std::process::id() && Some(hwnd.0 as usize) != settings)
+        {
+            return None;
+        }
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            std::ptr::from_mut(&mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        );
+    }
+    (cloaked == 0).then_some(bounds)
+}
+
+// 先按 Z 序提供原生窗口和面板，首帧、手动拖选都不等待 UI Automation。
+fn capture_targets(settings: Option<usize>) -> Vec<Target> {
+    struct Windows {
+        settings: Option<usize>,
+        targets: Vec<Target>,
+    }
+
     unsafe extern "system" fn child(hwnd: HWND, param: LPARAM) -> BOOL {
         let target = unsafe { &mut *(param.0 as *mut Target) };
         if let Some(area) = window_area(hwnd, false) {
@@ -85,25 +115,12 @@ fn capture_targets() -> Vec<Target> {
         (target.panels.len() < 128).into()
     }
     unsafe extern "system" fn top(hwnd: HWND, param: LPARAM) -> BOOL {
-        let Some(bounds) = window_area(hwnd, true) else {
+        let windows = unsafe { &mut *(param.0 as *mut Windows) };
+        let Some(bounds) = target_bounds(hwnd, windows.settings) else {
             return true.into();
         };
-        let mut pid = 0;
-        let mut cloaked = 0u32;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == std::process::id() || hwnd == GetShellWindow() {
-                return true.into();
-            }
-            let _ = DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                std::ptr::from_mut(&mut cloaked).cast(),
-                size_of::<u32>() as u32,
-            );
-        }
-        let targets = unsafe { &mut *(param.0 as *mut Vec<Target>) };
-        if cloaked == 0 && !targets.iter().any(|t| t.bounds == bounds) {
+        let targets = &mut windows.targets;
+        if !targets.iter().any(|t| t.bounds == bounds) {
             let mut target = Target {
                 bounds,
                 panels: Vec::new(),
@@ -123,16 +140,34 @@ fn capture_targets() -> Vec<Target> {
         }
         (targets.len() < 64).into()
     }
-    let mut targets = Vec::new();
+    let mut windows = Windows {
+        settings,
+        targets: Vec::new(),
+    };
     unsafe {
-        let _ = EnumWindows(Some(top), LPARAM(std::ptr::from_mut(&mut targets) as isize));
+        let _ = EnumWindows(Some(top), LPARAM(std::ptr::from_mut(&mut windows) as isize));
     }
-    targets
+    windows.targets
 }
 
-// Only geometry is retained for an explicitly saved region. Never retain pixel data here.
-static FIXED: Mutex<Option<(Area, Vec<Area>)>> = Mutex::new(None);
-static LAST: Mutex<Option<(u64, Area, Vec<Area>)>> = Mutex::new(None);
+#[tauri::command]
+pub async fn capture_elements(
+    window: WebviewWindow,
+    id: u64,
+    bounds: Area,
+    point: [i32; 2],
+) -> Result<Vec<Area>, String> {
+    pinned_cards::ensure_active_overlay_window(&window)?;
+    selection::anchor(id)?;
+    let settings = settings_hwnd(window.app_handle());
+    let areas = tauri::async_runtime::spawn_blocking(move || {
+        elements::collect(bounds, point, settings, || selection::anchor(id).is_ok())
+    })
+    .await
+    .map_err(tauri_err)?;
+    selection::anchor(id)?;
+    Ok(areas)
+}
 
 fn screens(window: &WebviewWindow) -> Result<Vec<Area>, String> {
     let mut list: Vec<_> = window
@@ -186,28 +221,6 @@ fn region(desktop: Area, points: [f64; 4]) -> Result<Area, String> {
     Ok(area)
 }
 
-pub fn has_fixed() -> bool {
-    FIXED.lock().is_ok_and(|fixed| fixed.is_some())
-}
-
-#[tauri::command]
-pub fn remember_region(window: WebviewWindow, id: u64, enabled: bool) -> Result<(), String> {
-    pinned_cards::ensure_active_overlay_window(&window)?;
-    selection::anchor(id)?;
-    let saved = if enabled {
-        let last = LAST.lock().map_err(tauri_err)?;
-        let (_, area, layout) = last
-            .as_ref()
-            .filter(|v| v.0 == id)
-            .ok_or("请先框选区域。")?;
-        Some((*area, layout.clone()))
-    } else {
-        None
-    };
-    *FIXED.lock().map_err(tauri_err)? = saved;
-    Ok(())
-}
-
 #[tauri::command]
 pub fn begin_capture(window: WebviewWindow, id: u64) -> Result<CaptureLayout, String> {
     pinned_cards::ensure_active_overlay_window(&window)?;
@@ -215,7 +228,7 @@ pub fn begin_capture(window: WebviewWindow, id: u64) -> Result<CaptureLayout, St
     selection::set_editing(id, false)?;
     let monitors = screens(&window)?;
     let area = bounds(&monitors);
-    let targets = capture_targets();
+    let targets = capture_targets(settings_hwnd(window.app_handle()));
     overlay::set_native_window_opacity(&window, 0)?;
     let hwnd = window.hwnd().map_err(tauri_err)?;
     overlay::clear_card_region(hwnd);
@@ -252,39 +265,28 @@ pub fn begin_capture(window: WebviewWindow, id: u64) -> Result<CaptureLayout, St
 pub fn grab_region(
     window: WebviewWindow,
     id: u64,
-    desktop: Option<Area>,
-    points: Option<[f64; 4]>,
+    desktop: Area,
+    points: [f64; 4],
 ) -> Result<tauri::ipc::Response, String> {
     pinned_cards::ensure_active_overlay_window(&window)?;
     selection::anchor(id)?;
     let layout = screens(&window)?;
-    let area = if let (Some(desktop), Some(points)) = (desktop, points) {
-        let pos = window.inner_position().map_err(tauri_err)?;
-        let size = window.inner_size().map_err(tauri_err)?;
-        if desktop != bounds(&layout)
-            || (pos.x, pos.y, size.width as i32, size.height as i32)
-                != (desktop.x, desktop.y, desktop.width, desktop.height)
-        {
-            return Err("屏幕布局已变化，请重新框选。".into());
-        }
-        region(desktop, points)?
-    } else if points.is_none() && desktop.is_none() {
-        FIXED
-            .lock()
-            .map_err(tauri_err)?
-            .as_ref()
-            .filter(|(_, monitors)| *monitors == layout)
-            .map(|(a, _)| *a)
-            .ok_or("没有可用的固定区域，请重新框选。")?
-    } else {
-        return Err("请重新框选。".into());
-    };
+    let pos = window.inner_position().map_err(tauri_err)?;
+    let size = window.inner_size().map_err(tauri_err)?;
+    if desktop != bounds(&layout)
+        || (pos.x, pos.y, size.width as i32, size.height as i32)
+            != (desktop.x, desktop.y, desktop.width, desktop.height)
+    {
+        return Err("屏幕布局已变化，请重新框选。".into());
+    }
+    let area = region(desktop, points)?;
 
     overlay::set_native_window_opacity(&window, 0)?;
     window.set_ignore_cursor_events(true).map_err(tauri_err)?;
     let mut hidden = HiddenWindows(Vec::new());
     for other in window.app_handle().webview_windows().into_values() {
         if other.label() != window.label()
+            && other.label() != "settings"
             && other.is_visible().map_err(tauri_err)?
             && !other.is_minimized().map_err(tauri_err)?
         {
@@ -316,7 +318,6 @@ pub fn grab_region(
             height: area.height.into(),
         },
     )?;
-    *LAST.lock().map_err(tauri_err)? = Some((id, area, layout));
     Ok(tauri::ipc::Response::new(pixels))
 }
 

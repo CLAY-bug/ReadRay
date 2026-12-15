@@ -1,11 +1,13 @@
 import type { Area } from "./reading";
 
+export const strokePixels = 3;
 export type Point = { x: number; y: number };
+export type CaptureTarget = { bounds: Area; panels: Area[]; scanned?: boolean };
 export type CaptureLayout = {
   desktop: Area;
   monitors: Area[];
   cursor: [number, number];
-  targets: { bounds: Area; panels: Area[] }[];
+  targets: CaptureTarget[];
 };
 
 // 框线、尺寸提示和提交给 Rust 的两端都使用同一对物理像素坐标。
@@ -24,17 +26,40 @@ export function contains(a: Area, p: Point) {
   return p.x >= a.x && p.x < a.x + a.width && p.y >= a.y && p.y < a.y + a.height;
 }
 
-export function hoverArea(layout: CaptureLayout, p: Point): Area | undefined {
-  const target = layout.targets.find(t => contains(t.bounds, p));
+// 先选最上层窗口，再在它的原生面板和 UIA 元素中找最小的可见区域。
+export function targetAt(layout: CaptureLayout, p: Point) {
+  return layout.targets.find(t => contains(t.bounds, p));
+}
+
+export function addElements(target: CaptureTarget, elements: Area[]) {
+  target.panels.push(...elements);
+  target.panels.sort((a,b) => a.width * a.height - b.width * b.height);
+}
+
+export function hoverArea(layout: CaptureLayout, p: Point, target = targetAt(layout, p)): Area | undefined {
   const screen = layout.monitors.find(m => contains(m, p));
   if (!target || !screen) return;
-  const panel = target.panels.find(a => contains(a, p)) ?? target.bounds;
-  const clip = [screen, target.bounds, panel];
-  const x = Math.max(...clip.map(a => a.x));
-  const y = Math.max(...clip.map(a => a.y));
-  const width = Math.min(...clip.map(a => a.x + a.width)) - x;
-  const height = Math.min(...clip.map(a => a.y + a.height)) - y;
+  const bounds = target.bounds;
+  const panel = target.panels.find(a => contains(a, p)) ?? bounds;
+  const x = Math.max(screen.x, bounds.x, panel.x);
+  const y = Math.max(screen.y, bounds.y, panel.y);
+  const width = Math.min(screen.x + screen.width, bounds.x + bounds.width, panel.x + panel.width) - x;
+  const height = Math.min(screen.y + screen.height, bounds.y + bounds.height, panel.y + panel.height) - y;
   if (width >= 2 && height >= 2) return {x, y, width, height};
+}
+
+// 框线优先画在选区外。贴边时把线收进当前屏幕，跨屏拖动则以整个桌面为界。
+export function frameArea(area: Area, monitor: Area, desktop: Area): Area {
+  const right = area.x + area.width, bottom = area.y + area.height;
+  const bounds = area.x >= monitor.x && area.y >= monitor.y &&
+    right <= monitor.x + monitor.width && bottom <= monitor.y + monitor.height ? monitor : desktop;
+  const x = Math.max(bounds.x, area.x - strokePixels);
+  const y = Math.max(bounds.y, area.y - strokePixels);
+  return {
+    x, y,
+    width: Math.min(bounds.x + bounds.width, right + strokePixels) - x,
+    height: Math.min(bounds.y + bounds.height, bottom + strokePixels) - y,
+  };
 }
 
 export function capturePoints(desktop: Area, area: Area) {

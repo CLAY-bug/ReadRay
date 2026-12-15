@@ -108,7 +108,7 @@ test("文字浮窗按选区或拖动后的空间限高，贴边保留最小阅�
     assert.equal(anchoredHeight(677, view, 125, 286), 286);
     assert.equal(anchoredHeight(677, view), 677);
   }
-  assert.equal(anchoredHeight(677, {stage:"result", imageMode:"translate"}, 432.8), 677);
+  assert.equal(anchoredHeight(677, {stage:"result", imageResult:true}, 432.8), 677);
   assert.equal(anchoredHeight(677, {stage:"input"}, 432.8), 677);
 });
 
@@ -284,7 +284,7 @@ const { tokens, lookupContext, imageSentence, sizeError, readPaste, fromFile } =
 test("图片整句和普通文本共用精简结果、可查原文、整句返回", () => {
   const raw = { sourceText: "We made it to the top.", translation: "我们成功登顶了。" };
   const result = imageSentence(raw);
-  const props = { result, lookup: () => {}, toggle: () => {}, imageMode: "translate", pin: createElement("button", {className:"pin"}) };
+  const props = { result, lookup: () => {}, toggle: () => {}, imageResult:true, pin: createElement("button", {className:"pin"}) };
   const compact = renderToStaticMarkup(createElement(Content, {...props,expanded:false}));
   assert.match(compact, /成功登顶.*复制译文.*识别原文/);
   assert.doesNotMatch(compact,/made|复制原文|class="fold"|<img|叠译/);
@@ -297,7 +297,7 @@ test("图片整句和普通文本共用精简结果、可查原文、整句返�
   }));
   assert.equal(bilingual.match(/class="tool speech"/g)?.length, 2);
   assert.match(open,/识别原文.*role="button".*made.*拖选查短语.*复制原文.*收起/);
-  const text = renderToStaticMarkup(createElement(Content, {...props,imageMode:undefined,back:()=>{}}));
+  const text = renderToStaticMarkup(createElement(Content, {...props,imageResult:false,back:()=>{}}));
   assert.match(text,/原文.*made.*整句/);
   assert.doesNotMatch(text,/识别原文/);
 });
@@ -306,7 +306,7 @@ function imageCard(blocks, overrides = {}) {
   const translation = blocks.map(b => b.text || b.rows.map(cells => cells.join("\t")).join("\n")).join("\n\n");
   const result = imageSentence({ sourceText:"Opening the guide...", translation, blocks, targetLanguage:"zh-Hans" });
   const html = renderToStaticMarkup(createElement(Content, {
-    result, expanded:false, lookup:()=>{}, toggle:()=>{}, toggleBlock:()=>{}, imageMode:"translate", ...overrides,
+    result, expanded:false, lookup:()=>{}, toggle:()=>{}, toggleBlock:()=>{}, imageResult:true, ...overrides,
   }));
   return { html, result };
 }
@@ -325,7 +325,7 @@ test("图文预览先读标题和正文，配图、次要信息与原文可以�
   assert.match(html, /示意图文字.*3 项.*附加信息.*2 项.*复制完整译文.*识别原文/);
   assert.match(html, /image-hint">调度器 · 工作进程<.*image-hint">转发 · 点赞</);
   assert.doesNotMatch(html, /image-diagram|工作进程 · 分配|Opening|复制原文/);
-  assert.equal(readingCandidate(result,false,false),true);
+  assert.equal(readingCandidate(result,false),true);
   assert.ok(readingActions(result).output.includes("调度器 → 工作进程 · 分配"));
   assert.ok(readingActions(result).output.endsWith("转发\n点赞"));
   const figure = imageCard(blocks,{openBlocks:[3],reading:true}).html;
@@ -334,8 +334,7 @@ test("图文预览先读标题和正文，配图、次要信息与原文可以�
   const source = imageCard(blocks,{expanded:true,openBlocks:[4]}).html;
   assert.match(source,/转发[\s\S]*点赞.*识别原文.*Opening.*复制原文.*收起/);
   assert.doesNotMatch(source,/image-diagram|工作进程 · 分配/);
-  const extract = imageCard(blocks,{imageMode:"extract"}).html;
-  assert.doesNotMatch(extract,/示意图文字|任务调度器|复制完整译文/);
+
 });
 
 test("流程图、菜单和表格直接展示，保留方向、重复项、空格和安全文本", () => {
@@ -381,11 +380,10 @@ test("超高的图片内容可切换阅读布局，短句与精简卡保持原�
   const { needsReadingLayout } = await vite.ssrLoadModule("/src/useOverlay.ts");
   const short = imageSentence({sourceText:"今日はいい天気です。", translation:"今天天气很好。"});
   const passage = imageSentence({ sourceText:"春になると花が咲きます。".repeat(16), translation:"春天到了，花开了。".repeat(16) });
-  assert.equal(readingCandidate(short, true, false), false);
-  assert.equal(readingCandidate(passage, false, false), false);
-  assert.equal(readingCandidate({...passage,kind:"word"}, true, false), false);
-  assert.equal(readingCandidate(passage, false, true), true);
-  assert.equal(readingCandidate(passage, true, false), true);
+  assert.equal(readingCandidate(short, true), false);
+  assert.equal(readingCandidate(passage, false), false);
+  assert.equal(readingCandidate({...passage,kind:"word"}, true), false);
+  assert.equal(readingCandidate(passage, true), true);
   assert.equal(needsReadingLayout(true, 580, 579.5), false);
   assert.equal(needsReadingLayout(true, 680, 579.5), true);
   assert.equal(needsReadingLayout(true, 680, 750), false);
@@ -401,18 +399,15 @@ test("超高的图片内容可切换阅读布局，短句与精简卡保持原�
 test("长文的图钉和查词栏在滚动区外，识别原文和译文各保留一处复制操作", async () => {
   const result = imageSentence({sourceText:"今日はいい天気です。".repeat(10),translation:"今天天气很好。".repeat(10),targetLanguage:"zh-Hans"});
   const props = {result, reading:true, expanded:true, lookup:()=>{}, toggle:()=>{}, pin:createElement("button",{className:"pin"})};
-  const open = renderToStaticMarkup(createElement(Content,{...props,imageMode:"translate",back:()=>{}}));
+  const open = renderToStaticMarkup(createElement(Content,{...props,imageResult:true,back:()=>{}}));
   const [body,footer] = open.split('class="result-tools"');
   assert.match(body,/reading-head.*class="result-body".*reading-section.*识别原文.*复制原文.*class="source"/);
   assert.doesNotMatch(body,/class="pin"|source-actions|拖选查短语|复制译文/);
   assert.match(footer,/整句.*复制译文.*class="pin".*reading-lookup.*拖选查短语.*收起/);
   assert.equal(open.match(/class="tool speech"/g)?.length,1);
-  const extract = renderToStaticMarkup(createElement(Content,{...props,imageMode:"extract",expanded:false}));
-  assert.match(extract,/识别原文.*class="result-body".*class="result-tools".*复制原文.*class="pin".*拖选查短语/);
-  const compact = renderToStaticMarkup(createElement(Content,{...props,imageMode:"extract",reading:false,expanded:false}));
-  assert.match(compact,/识别原文.*class="result-tools".*复制原文.*class="pin".*拖选查短语/);
+  const compact = renderToStaticMarkup(createElement(Content,{...props,imageResult:true,reading:false}));
   assert.equal(compact.match(/aria-label="复制原文"/g)?.length, 1);
-  assert.doesNotMatch(extract,/复制译文|收起|今天天气很好。/);
+  assert.match(compact,/拖选查短语.*复制原文.*复制译文/);
   const text = renderToStaticMarkup(createElement(Content,{...props,
     result:{...result,kind:"paragraph",summary:"保留概括。",keyPoints:[{expression:"天気",meaning:"天气"}]}}));
   assert.match(text,/原文.*关键表达.*天気.*概括.*保留概括。.*result-tools/);
@@ -424,11 +419,11 @@ test("长文的图钉和查词栏在滚动区外，识别原文和译文各保�
   assert.doesNotMatch(selection,/拖选查短语/);
 });
 
-test("仅取字保留可复制的纯文本，恶意内容不会作为 HTML 执行", () => {
-  const result = imageSentence({sourceText:"<script>alert(1)</script>"});
-  const html = renderToStaticMarkup(createElement(Content, {result, lookup:()=>{}, imageMode:"extract"}));
+test("翻译后展开的原文保留可复制的纯文本，恶意内容不会作为 HTML 执行", () => {
+  const result = imageSentence({sourceText:"<script>alert(1)</script>",translation:"示例"});
+  const html = renderToStaticMarkup(createElement(Content, {result, lookup:()=>{}, imageResult:true, expanded:true}));
   assert.match(html,/识别原文.*&lt;.*复制原文/);
-  assert.doesNotMatch(html,/<script>|复制译文/);
+  assert.doesNotMatch(html,/<script>/);
 });
 
 test("查词保留技术标识、连字符，按点击位置提取同词所在句", () => {
@@ -615,6 +610,36 @@ test("自动框按窗口层级选择可见面板，跨屏预选裁到光标所�
   assert.equal(hoverArea(layout, {x:-110,y:1200}), undefined);
 });
 
+test("后台补充控件后按面积命中，指针移出时回到面板，遮挡窗口不可穿透", async () => {
+  const { hoverArea, addElements } = await vite.ssrLoadModule("/src/captureArea.ts");
+  const screen = {x:0,y:0,width:1920,height:1080};
+  const pane = {x:30,y:100,width:720,height:500};
+  const button = {x:80,y:150,width:80,height:24};
+  const card = {x:50,y:120,width:300,height:180};
+  const front = {bounds:{...screen,width:800}, panels:[pane]};
+  const layout = {monitors:[screen],targets:[front,{bounds:screen,panels:[{...button,width:30}]}]};
+  const p = {x:100,y:160};
+  const pressed = hoverArea(layout,p);
+  assert.deepEqual(pressed,pane);
+  addElements(front,[card,button,screen]);
+  assert.deepEqual(hoverArea(layout,p),button);
+  assert.deepEqual(hoverArea(layout,{x:160,y:160}),card);
+  assert.deepEqual(hoverArea(layout,{x:360,y:160}),pane);
+  assert.deepEqual(pressed,pane);
+});
+
+test("3 像素框线贴边时留在当前屏幕，跨屏拖选的原始范围不变", async () => {
+  const { frameArea, capturePoints } = await vite.ssrLoadModule("/src/captureArea.ts");
+  const desktop = {x:-1920,y:0,width:5760,height:2160};
+  const right = {x:0,y:0,width:3840,height:2160};
+  assert.deepEqual(frameArea(right,right,desktop),right);
+  const edge = {x:0,y:100,width:200,height:60};
+  assert.deepEqual(frameArea(edge,right,desktop),{x:0,y:97,width:203,height:66});
+  const across = {...edge,x:-100};
+  assert.deepEqual(frameArea(across,right,desktop),{x:-103,y:97,width:206,height:66});
+  assert.deepEqual(capturePoints(desktop,across),[1820/5760,100/2160,2020/5760,160/2160]);
+});
+
 test("正反拖选按物理像素取整，提示尺寸与提交的两个端点一致", async () => {
   const { screenPoint, dragArea, capturePoints } = await vite.ssrLoadModule("/src/captureArea.ts");
   const desktop = {x:-1920, y:0, width:5760, height:2160};
@@ -629,21 +654,19 @@ test("正反拖选按物理像素取整，提示尺寸与提交的两个端点�
   assert.deepEqual(screenPoint(desktop,-4,1800,3840,1440), {x:-1920, y:2160});
 });
 
-test("直接翻译只对明确启用的手动框选生效，固定区域及临时预览不发送", async () => {
+test("直接翻译只对明确启用的手动框选生效，临时预览不发送", async () => {
   const {directCaptureEnabled, saveDirectCapture, shouldTranslateCapture} = await vite.ssrLoadModule("/src/reading.ts");
-  const desktop = {x: -1280, y: 0, width: 3200, height: 1080};
   const store = new Map();
   const previous = globalThis.window;
   globalThis.window = {localStorage: {getItem: key => store.get(key), setItem: (key,value) => store.set(key,value)}};
   try {
     assert.equal(directCaptureEnabled(),false);
-    assert.equal(shouldTranslateCapture(desktop,true),false);
+    assert.equal(shouldTranslateCapture(true),false);
     saveDirectCapture(true);
-    assert.equal(shouldTranslateCapture(desktop,true),true);
-    assert.equal(shouldTranslateCapture(desktop,false),false);
-    assert.equal(shouldTranslateCapture(undefined,true),false);
+    assert.equal(shouldTranslateCapture(true),true);
+    assert.equal(shouldTranslateCapture(false),false);
     saveDirectCapture(false);
-    assert.equal(shouldTranslateCapture(desktop,true),false);
+    assert.equal(shouldTranslateCapture(true),false);
   } finally {
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
@@ -730,29 +753,26 @@ test("朗读只由点击触发，正常播放后关闭，取消和迟到的数�
 
 const { Requests, Tickets, waitLabel, retryLabel, needsSettings } = await vite.ssrLoadModule("/src/interaction.ts");
 
-test("取词提示只允许同一请求向前推进一次，关闭后迟到的事件不能恢复窗口", () => {
+test("一次快捷键只展示一个最终界面，晚到的结果不能替换工具栏或恢复已关闭的窗口", () => {
   const queue = new Tickets();
-  assert.ok(queue.accept({id:1,entry:"probing"}));
-  assert.ok(!queue.accept({id:1,entry:"probing"}));
-  assert.ok(queue.accept({id:1,entry:"selection"}));
+  assert.ok(queue.accept({id:1,entry:"tools"}));
+  assert.ok(!queue.accept({id:1,entry:"tools"}));
   assert.ok(!queue.accept({id:1,entry:"selection"}));
-  assert.ok(queue.accept({id:3,entry:"probing"}));
+  assert.ok(queue.accept({id:3,entry:"selection"}));
   assert.ok(!queue.accept({id:2,entry:"tools"}));
   queue.hide(1);
-  assert.ok(queue.accept({id:3,entry:"tools"}));
-  assert.ok(queue.accept({id:4,entry:"probing"}));
+  assert.ok(!queue.accept({id:3,entry:"tools"}));
   queue.hide(4);
-  assert.ok(!queue.accept({id:4,entry:"selection"}));
+  assert.ok(!queue.accept({id:4,entry:"tools"}));
+  assert.ok(queue.accept({id:5,entry:"tools"}));
   queue.hide(5);
-  assert.ok(!queue.accept({id:5,entry:"probing"}));
-  assert.ok(queue.accept({id:6,entry:"selection"}));
-  assert.ok(!queue.accept({id:6,entry:"probing"}));
+  assert.ok(!queue.accept({id:5,entry:"selection"}));
 });
 
 test("图片操作去重、取消和重试相互隔离，计时器不会取消新请求", t => {
   t.mock.timers.enable({apis:["setTimeout"]});
   const requests = new Requests();
-  const job = {kind:"image", picture:{data:"synthetic"}, mode:"translate"};
+  const job = {kind:"image", picture:{data:"synthetic"}};
   const expired = [];
   const timeout = n => expired.push(n);
   const first = requests.start(job,timeout);
@@ -767,8 +787,8 @@ test("图片操作去重、取消和重试相互隔离，计时器不会取消�
   t.mock.timers.tick(1);
   assert.deepEqual(expired,[retry+1]);
   assert.ok(!requests.current(retry));
-  const extraction = requests.start({...job,mode:"extract"},timeout);
-  requests.finish(extraction);
+  const other = requests.start({...job,picture:{data:"second"}},timeout);
+  requests.finish(other);
   t.mock.timers.tick(60_000);
   assert.deepEqual(expired,[retry+1]);
 });
@@ -814,14 +834,13 @@ test("固定卡在查词期间修改目标语言，重新点击同一词会使�
 test("查词中保留原文和图钉，等待与重试文案说明将要执行的操作", () => {
   const result = imageSentence({sourceText:"They sat on the bank.",translation:"他们坐在岸边。"});
   const html = renderToStaticMarkup(createElement(Content, {
-    result, lookup:()=>{}, expanded:true, reading:true, imageMode:"translate",
+    result, lookup:()=>{}, expanded:true, reading:true, imageResult:true,
     pin:createElement("button",{className:"pin"}), activity:createElement("div",{role:"status"},"正在查词"),
   }));
   assert.match(html,/他们坐在岸边。.*识别原文.*bank.*lookup-tools.*class="pin".*正在查词/);
   assert.doesNotMatch(html,/class="result-tools"/);
   for (const [job,label,retry] of [
-    [{kind:"image",mode:"extract"},"正在取字","重新取字"],
-    [{kind:"image",mode:"translate"},"识图翻译中","重译图片"],
+    [{kind:"image"},"识图翻译中","重译图片"],
     [{kind:"text",query:"apple"},"正在翻译","重新翻译"],
     [{kind:"text",query:"bank",context:"river bank"},"正在查词","重新查词"],
   ]) {
