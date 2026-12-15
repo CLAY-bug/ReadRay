@@ -70,7 +70,7 @@ fn clip_card(hwnd: HWND, width: u32, host: u32, height: u32) -> Result<(), Strin
 }
 
 #[cfg(target_os = "windows")]
-fn place_anchored_overlay_window(
+pub(crate) fn place_anchored_overlay_window(
     window: &WebviewWindow,
     requested_size: LogicalSize<f64>,
     anchor_rect: &windows_uia::ScreenRect,

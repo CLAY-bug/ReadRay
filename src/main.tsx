@@ -5,12 +5,15 @@ import "./App.css";
 
 installDesktopContextMenuGuard();
 document.documentElement.dataset.theme = readTheme();
-const overlay = new URLSearchParams(location.search).get("view") === "overlay";
-document.body.className = overlay ? "overlay" : "settings";
+const view = new URLSearchParams(location.search).get("view");
+document.body.className = view === "overlay" || view === "tray-menu" ? view : "settings";
 const root = createRoot(document.getElementById("root")!);
 
 async function start() {
-  if (overlay) {
+  if (view === "tray-menu") {
+    const { default: TrayMenu } = await import("./components/TrayMenu");
+    root.render(<TrayMenu />);
+  } else if (view === "overlay") {
     const { default: Translation } = await import("./App");
     root.render(<Translation />);
   } else {

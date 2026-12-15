@@ -279,6 +279,14 @@ test("设置保留翻译服务和划词按键，支持双击左 Alt 与 Windows 
   assert.deepEqual(Array.from(chord.matchAll(/<kbd\b[^>]*>([^<]+)<\/kbd>/g), match => match[1]), ["Ctrl", "Win", "T"]);
 });
 
+test("托盘菜单依次提供四项操作，不展示快捷键", async () => {
+  const { default: TrayMenu } = await vite.ssrLoadModule("/src/components/TrayMenu.tsx");
+  const html = renderToStaticMarkup(createElement(TrayMenu));
+  assert.equal(html.match(/role="menuitem"/g)?.length, 4);
+  assert.match(html, /截图翻译.*输入或粘贴.*role="separator".*设置.*退出/);
+  assert.doesNotMatch(html, /<kbd/);
+});
+
 const { tokens, lookupContext, imageSentence, sizeError, readPaste, fromFile } = await vite.ssrLoadModule("/src/reading.ts");
 
 test("图片整句和普通文本共用精简结果、可查原文、整句返回", () => {

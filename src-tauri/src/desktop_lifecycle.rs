@@ -1,7 +1,15 @@
-use crate::{app_icon, tauri_err};
-use tauri::menu::MenuBuilder;
+use crate::{app_icon, overlay, selection, tauri_err, windows_uia::ScreenRect};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+#[path = "tray_popup.rs"]
+mod tray_popup;
+
+pub const TRAY_MENU: &str = "tray-menu";
+const TRAY_TOOLTIP: &str = "ReadRay · 划词翻译";
+// 四行各 32px，分隔区 10px，上下各 6px。
+const TRAY_SIZE: LogicalSize<f64> = LogicalSize::new(152., 150.);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShortcutPhase {
     Pressed,
@@ -63,37 +71,119 @@ pub fn show_settings(app: &AppHandle) {
     });
 }
 
+fn show_tray_menu(app: &AppHandle, x: f64, y: f64) -> Result<(), String> {
+    let menu = app.get_webview_window(TRAY_MENU).ok_or("托盘菜单不可用")?;
+    // 托盘事件使用物理坐标，沿用浮窗的跨屏缩放和工作区边界处理。
+    overlay::place_anchored_overlay_window(
+        &menu,
+        TRAY_SIZE,
+        &ScreenRect {
+            x,
+            y,
+            width: 0.,
+            height: 0.,
+        },
+        false,
+        None,
+        false,
+    )?;
+    // Windows 隐藏图标区会延迟显示悬停提示，遮住菜单底部的设置和退出。
+    if let Some(tray) = app.tray_by_id(app_icon::TRAY_ID) {
+        let _ = tray.set_tooltip(None::<&str>);
+    }
+    if let Err(error) = tray_popup::show(&menu) {
+        let _ = hide_tray_menu(app);
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn hide_tray_menu(app: &AppHandle) -> Result<(), String> {
+    let menu = app.get_webview_window(TRAY_MENU).ok_or("托盘菜单不可用")?;
+    let hidden = tray_popup::hide(&menu);
+    if let Some(tray) = app.tray_by_id(app_icon::TRAY_ID) {
+        let _ = tray.set_tooltip(Some(TRAY_TOOLTIP));
+    }
+    hidden
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayAction {
+    Capture,
+    Input,
+    Settings,
+    Exit,
+    Dismiss,
+}
+
+#[tauri::command]
+pub fn tray_action(window: WebviewWindow, action: TrayAction) -> Result<(), String> {
+    if window.label() != TRAY_MENU {
+        return Err("仅限托盘菜单操作。".into());
+    }
+    if !window.is_visible().map_err(tauri_err)? {
+        return Ok(());
+    }
+    let app = window.app_handle();
+    hide_tray_menu(app)?;
+    match action {
+        TrayAction::Capture => selection::launch(app, selection::Entry::Capture),
+        TrayAction::Input => selection::launch(app, selection::Entry::Input),
+        TrayAction::Settings => show_settings(app),
+        TrayAction::Exit => app.exit(0),
+        TrayAction::Dismiss => {}
+    }
+    Ok(())
+}
+
 pub fn setup_tray(app: &tauri::App) -> Result<(), String> {
-    let menu = MenuBuilder::new(app)
-        .text("capture", "截图翻译")
-        .text("input", "输入或粘贴")
-        .separator()
-        .text("settings", "设置")
-        .text("exit", "退出 ReadRay")
-        .build()
-        .map_err(tauri_err)?;
+    // 创建 WebView 时可能处理其他窗口的 IPC，等图标和快捷键初始化后再预加载。
+    let menu = WebviewWindowBuilder::new(
+        app,
+        TRAY_MENU,
+        WebviewUrl::App("index.html?view=tray-menu".into()),
+    )
+    .title("ReadRay · 托盘菜单")
+    .devtools(false)
+    .inner_size(TRAY_SIZE.width, TRAY_SIZE.height)
+    .disable_drag_drop_handler()
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .resizable(false)
+    .skip_taskbar(true)
+    .shadow(false)
+    .focused(false)
+    .visible(false)
+    .build()
+    .map_err(tauri_err)?;
+
+    tray_popup::apply_material(&menu);
+
     TrayIconBuilder::with_id(app_icon::TRAY_ID)
         .icon(app_icon::get_app_icon(app.handle().clone()).tray_image(app.handle()))
-        .tooltip("ReadRay · 划词翻译")
-        .menu(&menu)
+        .tooltip(TRAY_TOOLTIP)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "capture" => crate::selection::launch(app, crate::selection::Entry::Capture),
-            "input" => crate::selection::launch(app, crate::selection::Entry::Input),
-            "settings" => show_settings(app),
-            "exit" => app.exit(0),
-            _ => {}
-        })
         .on_tray_icon_event(|tray, event| {
-            if matches!(
-                event,
-                TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
+            let TrayIconEvent::Click {
+                button,
+                button_state: MouseButtonState::Up,
+                position,
+                ..
+            } = event
+            else {
+                return;
+            };
+            let app = tray.app_handle();
+            match button {
+                MouseButton::Left => show_settings(app),
+                MouseButton::Right => {
+                    if let Err(e) = show_tray_menu(app, position.x, position.y) {
+                        eprintln!("无法打开托盘菜单：{e}");
+                    }
                 }
-            ) {
-                show_settings(tray.app_handle());
+                _ => {}
             }
         })
         .build(app)

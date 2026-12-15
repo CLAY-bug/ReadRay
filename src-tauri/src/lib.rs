@@ -59,8 +59,9 @@ pub fn run() {
         )
         .setup(|app| {
             app_icon::initialize(app.handle());
+            let needs_setup = settings::initialize(app.handle());
             desktop_lifecycle::setup_tray(app).map_err(std::io::Error::other)?;
-            if settings::initialize(app.handle()) {
+            if needs_setup {
                 desktop_lifecycle::show_settings(app.handle());
             }
             Ok(())
@@ -70,7 +71,21 @@ pub fn run() {
             if matches!(event, WindowEvent::Destroyed) {
                 speech::detach(label);
             }
-            if label == "settings" {
+            if label == desktop_lifecycle::TRAY_MENU {
+                match event {
+                    WindowEvent::Focused(false)
+                        if !overlay::is_foreground(window)
+                            && window.is_visible().unwrap_or(false) =>
+                    {
+                        let _ = desktop_lifecycle::hide_tray_menu(window.app_handle());
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = desktop_lifecycle::hide_tray_menu(window.app_handle());
+                    }
+                    _ => {}
+                }
+            } else if label == "settings" {
                 if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
                     let _ =
                         advanced_shortcuts::cancel_shortcut_recording(window.app_handle().clone());
@@ -98,6 +113,7 @@ pub fn run() {
             app_icon::get_app_icon,
             app_icon::set_app_icon,
             desktop_lifecycle::open_settings,
+            desktop_lifecycle::tray_action,
             settings::get_settings,
             settings::set_shortcut,
             settings::save_api_key,
