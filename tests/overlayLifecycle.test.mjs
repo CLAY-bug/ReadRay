@@ -275,7 +275,8 @@ test("设置保留翻译服务和划词按键，支持双击左 Alt 与 Windows 
   assert.doesNotMatch(html, /今天|复习|写作|记忆|新对话/);
   const shortcut = binding => renderToStaticMarkup(createElement(Shortcut, { binding }));
   assert.match(shortcut({ kind: "modifierDoubleTap" }), /双击.*左 Alt/);
-  assert.equal(shortcut({ kind: "chord", accelerator: "Ctrl+Super+T" }), "<kbd>Ctrl</kbd><kbd>Win</kbd><kbd>T</kbd>");
+  const chord = shortcut({ kind: "chord", accelerator: "Ctrl+Super+T" });
+  assert.deepEqual(Array.from(chord.matchAll(/<kbd\b[^>]*>([^<]+)<\/kbd>/g), match => match[1]), ["Ctrl", "Win", "T"]);
 });
 
 const { tokens, lookupContext, imageSentence, sizeError, readPaste, fromFile } = await vite.ssrLoadModule("/src/reading.ts");
@@ -482,7 +483,8 @@ test("目标语言仅提供自动和中英日韩，切换本地设置时同步�
     assert.equal(readTargetLanguage(), code);
     const html = renderToStaticMarkup(createElement(Settings));
     assert.match(html, /<label for="target-language">目标语言<\/label>/);
-    assert.equal(html.match(/<option /g)?.length,5);
+    assert.deepEqual(Array.from(html.matchAll(/<option [^>]*>([^<]+)<\/option>/g), match => match[1]),
+      ["自动", "简体中文", "English", "日本語", "한국어"]);
     assert.ok(html.includes('value="' + code + '" selected=""'));
     assert.ok(html.includes(preview));
     assert.match(html, /单词.*长难句.*serendipity.*离线播放/s);

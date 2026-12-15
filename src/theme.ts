@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 
 export const themes = [
-  { id: "readray", name: "ReadRay" },
-  { id: "linear", name: "Linear" },
-  { id: "notion", name: "Notion" },
-  { id: "apple", name: "Apple" },
-  { id: "raycast", name: "Raycast" },
+  { id: "readray", name: "青岚" },
+  { id: "linear", name: "夜泊" },
+  { id: "notion", name: "留白" },
+  { id: "apple", name: "晴海" },
+  { id: "raycast", name: "晚照" },
 ] as const;
 
 export type Theme = typeof themes[number]["id"];

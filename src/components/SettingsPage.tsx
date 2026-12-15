@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Icon from "./Icon";
@@ -24,10 +24,16 @@ type Settings = {
 type Recording = { binding: Binding | null; error: string | null };
 type Action = "set_shortcut" | "save_api_key" | "clear_api_key";
 
+const targetLanguageNames = { ...languages, en: "English", ja: "日本語", ko: "한국어" };
+
+function keycap(label: string, columns = label.length) {
+  return <kbd key={label} style={{ "--key-columns": columns } as CSSProperties}>{label}</kbd>;
+}
+
 export function Shortcut({ binding }: { binding: Binding }) {
-  if (binding.kind === "modifierDoubleTap") return <>双击 <kbd>左 Alt</kbd></>;
-  return <>{binding.accelerator.split("+").map(key =>
-    <kbd key={key}>{key === "Super" ? "Win" : key}</kbd>)}</>;
+  // “左”占两个半角字符的位置。
+  if (binding.kind === "modifierDoubleTap") return <>双击 {keycap("左 Alt", 6)}</>;
+  return <>{binding.accelerator.split("+").map(key => keycap(key === "Super" ? "Win" : key))}</>;
 }
 
 function TitleBar() {
@@ -171,14 +177,15 @@ export default function SettingsPage() {
                   : "划词、截图、输入和卡内查词统一生效"}</p>
               </div>
               <div className="language-select">
-                <select id="target-language" aria-describedby="language-help" value={language} disabled={recording}
+                <select id="target-language" aria-describedby="language-help" lang={target} value={language} disabled={recording}
                   onChange={event => {
                     resetFeedback();
                     try { saveLanguage(event.currentTarget.value as TargetLanguage); }
                     catch { setError("无法保存目标语言，请检查应用的本地存储。"); }
                   }}>
-                  {Object.entries(languages).map(([code, label]) => (
-                    <option key={code} data-code={code === "auto" ? undefined : code.slice(0, 2).toUpperCase()} value={code}>
+                  {Object.entries(targetLanguageNames).map(([code, label]) => (
+                    <option key={code} lang={code === "auto" ? "zh-Hans" : code}
+                      data-code={code === "auto" ? undefined : code.slice(0, 2).toUpperCase()} value={code}>
                       {label}
                     </option>
                   ))}
