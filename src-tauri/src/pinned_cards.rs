@@ -190,6 +190,7 @@ pub(crate) async fn promote_overlay_to_pinned_card(
         }
     };
 
+    let _ = crate::app_icon::get_app_icon(window.app_handle().clone()).apply_window(&next_overlay);
     {
         let mut active_label = active_overlay_label_state().lock().map_err(tauri_err)?;
         if active_label.as_str() != pinned_label {

@@ -352,7 +352,7 @@ button:enabled:active { transform: translateY(1px); }
   width: 16px;
   height: 16px;
   flex: none;
-  background: url("/branding/readray-startup-icon.png") center / contain no-repeat;
+  background: var(--app-icon, url("/branding/readray-startup-icon.png")) center / contain no-repeat;
 }
 .result-tools, .source-actions, .photo-options, .compose-title, .launcher, .waiting {
   display: flex;

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Icon from "./Icon";
-import { themes, useMotion, useTheme, type Theme } from "../theme";
+import { useMotion } from "../theme";
+import AppearancePicker from "./AppearancePicker";
 import SettingsPreview from "./SettingsPreview";
 import Tooltip from "./Tooltip";
 import { directCaptureEnabled, saveDirectCapture } from "../reading";
@@ -46,7 +47,6 @@ function TitleBar() {
 }
 
 export default function SettingsPage() {
-  const [theme, saveTheme] = useTheme();
   const [language, saveLanguage] = useTargetLanguage();
   const target = language === "auto" ? "zh-Hans" : language;
   const [settings, setSettings] = useState<Settings>();
@@ -81,15 +81,6 @@ export default function SettingsPage() {
   function resetFeedback() {
     setError("");
     setStatus("");
-  }
-
-  function chooseTheme(next: Theme) {
-    resetFeedback();
-    try {
-      saveTheme(next);
-    } catch {
-      setError("无法保存外观，请检查应用的本地存储。");
-    }
   }
 
   const change = useCallback(async (command: Action, args: Record<string, unknown>, message: string) => {
@@ -168,31 +159,7 @@ export default function SettingsPage() {
       <TitleBar />
       <div className="settings-body">
         <div className="settings-content" data-setup={settings?.keySource === "none" || undefined}>
-          <div className="brand">
-            <img src="/branding/readray-startup-icon.png" width="56" height="56" alt="" />
-            <h1>ReadRay</h1>
-            <p>划词、截图或输入，随时回到原文</p>
-          </div>
-
-          <fieldset className="theme-picker" disabled={recording}>
-            <legend>外观主题</legend>
-            <div className="theme-options" style={{
-              "--theme-index": themes.findIndex(option => option.id === theme),
-              "--theme-count": themes.length,
-            } as CSSProperties}>
-              {themes.map(option => (
-                <label key={option.id}>
-                  <input type="radio" name="theme" value={option.id} checked={theme === option.id}
-                    onChange={() => chooseTheme(option.id)} />
-                  <span className="theme-preview" data-theme={option.id} aria-hidden="true">
-                    <span>Aa</span><i /><i />
-                  </span>
-                  <span className="theme-name">{option.name}</span>
-                  {theme === option.id && <span className="theme-check"><Icon name="check" size={12} /></span>}
-                </label>
-              ))}
-            </div>
-          </fieldset>
+          <AppearancePicker disabled={recording} resetFeedback={resetFeedback} setError={setError} />
 
           <section className="setting">
             <div className="setting-row">

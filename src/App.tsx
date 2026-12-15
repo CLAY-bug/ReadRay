@@ -10,6 +10,7 @@ import { Copy } from "./components/ReadingTools";
 import { mapExplanationCard, preferredAnchoredWidth, readingCandidate, type ExplanationResult } from "./explanationViewModel";
 import type { ExplanationCard } from "./types/explanation";
 import { useMotion, useTheme } from "./theme";
+import { useAppIcon } from "./appIcon";
 import { languages, readTargetLanguage, useTargetLanguage, type ResolvedLanguage } from "./language";
 import { useOverlay } from "./useOverlay";
 import { reduceMotion, snapshotWaiting } from "./cardMotion";
@@ -52,6 +53,7 @@ function widthOf(view: View | null) {
 }
 
 export default function Translation() {
+  useAppIcon();
   const [theme] = useTheme();
   const [language] = useTargetLanguage();
   const [motionReduced] = useMotion();

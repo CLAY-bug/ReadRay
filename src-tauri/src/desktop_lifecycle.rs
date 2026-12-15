@@ -1,4 +1,4 @@
-use crate::tauri_err;
+use crate::{app_icon, tauri_err};
 use tauri::menu::MenuBuilder;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -22,14 +22,15 @@ pub async fn open_settings(app: AppHandle) -> Result<(), String> {
         .devtools(false)
         .decorations(false)
         .shadow(true)
+        .resizable(false)
         .maximizable(false)
         .background_color(tauri::window::Color(34, 41, 54, 255))
         .inner_size(894.0, 614.0)
-        .min_inner_size(408.0, 384.0)
         .center()
         .visible(false)
         .build()
         .map_err(tauri_err)?;
+        let _ = app_icon::get_app_icon(app.clone()).apply_window(&window);
         if let Err(e) =
             crate::advanced_shortcuts::install_webview_accelerator_recording(&app, "settings")
         {
@@ -61,8 +62,8 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), String> {
         .text("exit", "退出 ReadRay")
         .build()
         .map_err(tauri_err)?;
-    TrayIconBuilder::with_id("readray-focus")
-        .icon(app.default_window_icon().cloned().ok_or("托盘图标缺失")?)
+    TrayIconBuilder::with_id(app_icon::TRAY_ID)
+        .icon(app_icon::get_app_icon(app.handle().clone()).tray_image(app.handle()))
         .tooltip("ReadRay · 划词翻译")
         .menu(&menu)
         .show_menu_on_left_click(false)

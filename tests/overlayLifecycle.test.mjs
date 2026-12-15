@@ -239,12 +239,33 @@ test("设置保留五个可用键盘选择的主题，旧 Arc 偏好回退到 Re
   saved = "arc";
   assert.equal(readTheme(), "readray");
   const html = renderToStaticMarkup(createElement(Settings));
-  assert.match(html, /<legend>外观主题<\/legend>/);
-  const radios = html.match(/<input [^>]*type="radio"[^>]*>/g) ?? [];
+  assert.match(html, /role="tab"[^>]+aria-selected="true"[^>]*>外观主题<\/button>/);
+  assert.match(html, /role="tab"[^>]+aria-selected="false"[^>]*>应用图标<\/button>/);
+  const radios = html.match(/<input [^>]*type="radio"[^>]*name="theme"[^>]*>/g) ?? [];
   assert.deepEqual(radios.map(item => item.match(/value="([^"]+)"/)?.[1]),
     ["readray", "linear", "notion", "apple", "raycast"]);
   assert.ok(radios.every(item => item.includes('name="theme"')));
   assert.deepEqual(radios.filter(item => item.includes("checked")), [radios[0]]);
+});
+
+test("应用图标与主题各自选中，五款均使用独立的 256px 透明图，未知值回退到纸鳐", async t => {
+  const { appIcons, resolveIcon } = await vite.ssrLoadModule("/src/appIcon.ts");
+  assert.deepEqual(appIcons.map(icon => icon.name), ["纸鳐", "蓝印", "朱笺", "捧月", "小书迷"]);
+  assert.equal(resolveIcon("unknown").id, "paper");
+  assert.equal(new Set(appIcons.map(icon => icon.src)).size, 5);
+  for (const icon of appIcons) {
+    const png = readFileSync(new URL("../public" + icon.src, import.meta.url));
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [256, 256, 6]);
+  }
+  const previous = globalThis.window;
+  t.after(() => { if (previous) globalThis.window = previous; else delete globalThis.window; });
+  const prefs = { "readray.focus.theme": "linear", "readray.focus.appIcon": "moon" };
+  globalThis.window = { localStorage: { getItem: key => prefs[key] ?? null } };
+  const html = renderToStaticMarkup(createElement(Settings));
+  assert.match(html, /aria-label="更换应用图标"[^>]*><img src="\/branding\/paper-ray-moon.png"/);
+  const checked = html.match(/<input [^>]*type="radio"[^>]*checked[^>]*>/g) ?? [];
+  assert.deepEqual(checked.map(item => item.match(/value="([^"]+)"/)[1]), ["linear", "moon"]);
+  assert.equal(html.match(/name="app-icon"/g)?.length, 5);
 });
 
 test("设置保留翻译服务和划词按键，支持双击左 Alt 与 Windows 组合键", () => {

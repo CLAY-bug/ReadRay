@@ -6,7 +6,7 @@
   font-weight: 430;
 }
 .preferences {
-  /* 光线从湖景左边缘向外散开。材质只在设置页生效。 */
+  /* 光线从预览区左边缘向外散开。材质只在设置页生效。 */
   --scene-edge: calc(100% - 398px - 18px);
   --wall-muted: color-mix(in srgb, var(--muted) 78%, var(--ink));
   --sky-light: #588da76b;
@@ -152,15 +152,40 @@
   margin-bottom: 13px;
   user-select: none;
 }
-.brand img {
+.brand button {
   grid-row: span 2;
-  width: 42px;
-  height: 42px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
 }
+.brand button:hover:enabled { background: transparent; outline: 2px solid var(--accent); outline-offset: 2px; }
 .brand h1 { font: 650 21px/1.2 var(--display); letter-spacing: -.035em; }
 .brand p { font-size: 12px; line-height: 17px; color: var(--wall-muted); }
 .theme-picker { min-width: 0; padding: 0; margin: 0 0 14px; border: 0; }
-.theme-picker legend { padding: 0; margin-bottom: 7px; font-size: 13px; line-height: 18px; font-weight: 540; }
+.appearance-tabs { display: flex; align-items: center; gap: 12px; margin-bottom: 7px; }
+.appearance-tabs button {
+  position: relative;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--wall-muted);
+  font: 480 13px/18px var(--sans);
+}
+.appearance-tabs button + button { margin-left: 13px; }
+.appearance-tabs button + button::before {
+  content: "";
+  position: absolute;
+  left: -13px;
+  height: 12px;
+  width: 1px;
+  background: var(--rule);
+}
+.appearance-tabs button:hover:enabled { background: none; color: var(--ink); }
+.appearance-tabs button[aria-selected="true"] { color: var(--ink); font-weight: 620; }
+.theme-picker [role="tabpanel"] { animation: appearance-in 150ms var(--ease); }
+@keyframes appearance-in { from { opacity: 0; } }
 .theme-options {
   --theme-gap: 10px;
   --sample-height: 45px;
@@ -169,7 +194,7 @@
   grid-template-columns: repeat(var(--theme-count), minmax(0, 1fr));
   gap: var(--theme-gap);
 }
-.theme-options::after {
+.theme-options:not(.icon-options)::after {
   content: "";
   position: absolute;
   top: 0;
@@ -235,9 +260,22 @@
 }
 @keyframes theme-check-in { from { opacity: 0; transform: scale(.65); } }
 .theme-check svg { stroke-width: 2.7; }
+.icon-options label { justify-items: center; }
+.icon-options img {
+  width: var(--sample-height);
+  height: var(--sample-height);
+  border-radius: 24%;
+  transition: transform 160ms var(--ease);
+}
+.icon-options input:checked + img { outline: 2px solid var(--action); outline-offset: 2px; }
+.icon-options .theme-check {
+  top: 0;
+  right: calc(50% - var(--sample-height) / 2 - 5px);
+  box-shadow: 0 0 0 1.5px var(--base);
+}
 .theme-options label:has(input:disabled) { cursor: default; opacity: .6; }
 @media (prefers-reduced-motion: no-preference) {
-  .theme-options label:hover input:enabled:not(:checked) + .theme-preview { transform: translateY(-2px); }
+  .theme-options label:hover input:enabled:not(:checked) + :is(.theme-preview, img) { transform: translateY(-2px); }
 }
 .setting {
   background: var(--pane);
@@ -624,6 +662,10 @@ kbd {
 }
 
 .preview {
+  --landscape: url("../assets/preview/readray.webp");
+  --sky-shade: #061e2e63;
+  --water-shade: #031d32ad;
+  --framing: 78% top / auto 114%;
   width: 398px;
   flex: none;
   margin: 18px 18px 18px 0;
@@ -634,11 +676,33 @@ kbd {
   flex-direction: column;
   gap: 12px;
   padding: 15px 16px 13px;
-  background: linear-gradient(#080b242e, transparent 25% 77%, #060e24a8),
-    url("../assets/preview/lakeside.webp") center / cover #242945;
+  background: linear-gradient(var(--sky-shade) 6%, transparent 19% 80%, var(--water-shade) 95%),
+    var(--landscape) var(--framing) no-repeat #142333;
   color: #fff;
   border-radius: 16px;
   box-shadow: inset 0 0 0 1px #ffffff1c;
+}
+[data-theme="linear"] .preview {
+  background: linear-gradient(#080b242e, transparent 25% 77%, #060e24a8),
+    url("../assets/preview/lakeside.webp") center / cover #242945;
+}
+[data-theme="notion"] .preview {
+  --landscape: url("../assets/preview/notion.webp");
+  --sky-shade: #1d1912a8;
+  --water-shade: #24201bbc;
+  --framing: 45% top / auto 104%;
+}
+[data-theme="apple"] .preview {
+  --landscape: url("../assets/preview/apple.webp");
+  --sky-shade: #142a57a6;
+  --water-shade: #0b274fc4;
+  --framing: 60% top / auto 107%;
+}
+[data-theme="raycast"] .preview {
+  --landscape: url("../assets/preview/raycast.webp");
+  --sky-shade: #200f26a0;
+  --water-shade: #1f0c22c2;
+  --framing: center / cover;
 }
 .preview-head, .preview-foot, .preview-title, .motion, .preview-modes {
   display: flex;
@@ -758,4 +822,5 @@ kbd {
   .settings-body { display: block; }
   .settings-content { padding-inline: 18px; }
   .preview { position: relative; top: auto; width: min(402px, 100% - 36px); height: 480px; margin: 0 auto 16px; }
+  [data-theme] .preview { --framing: center / cover; }
 }

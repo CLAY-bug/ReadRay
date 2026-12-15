@@ -1,4 +1,5 @@
 mod advanced_shortcuts;
+mod app_icon;
 mod capture;
 mod deepseek_client;
 mod deepseek_explanation;
@@ -57,6 +58,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            app_icon::initialize(app.handle());
             desktop_lifecycle::setup_tray(app).map_err(std::io::Error::other)?;
             if settings::initialize(app.handle()) {
                 desktop_lifecycle::show_settings(app.handle());
@@ -93,6 +95,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            app_icon::get_app_icon,
+            app_icon::set_app_icon,
             desktop_lifecycle::open_settings,
             settings::get_settings,
             settings::set_shortcut,
