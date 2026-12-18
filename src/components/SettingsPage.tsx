@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Icon from "./Icon";
+import About from "./About";
 import { useMotion } from "../theme";
 import AppearancePicker from "./AppearancePicker";
+import Onboarding from "./Onboarding";
 import SettingsPreview from "./SettingsPreview";
 import Tooltip from "./Tooltip";
 import { directCaptureEnabled, saveDirectCapture } from "../reading";
@@ -36,12 +38,12 @@ export function Shortcut({ binding }: { binding: Binding }) {
   return <>{binding.accelerator.split("+").map(key => keycap(key === "Super" ? "Win" : key))}</>;
 }
 
-function TitleBar() {
+function TitleBar({ onboarding = false }: { onboarding?: boolean }) {
   return (
     <header className="titlebar">
       <div onMouseDown={event => {
         if (event.button === 0) void getCurrentWindow().startDragging().catch(console.error);
-      }}>设置</div>
+      }}>{!onboarding && "设置"}</div>
       <button aria-label="最小化" onClick={() => void getCurrentWindow().minimize().catch(console.error)}>
         <Icon name="minus" />
       </button>
@@ -52,10 +54,17 @@ function TitleBar() {
   );
 }
 
+const introDone = "readray.desktop.onboardingDone";
+
 export default function SettingsPage() {
   const [language, saveLanguage] = useTargetLanguage();
   const target = language === "auto" ? "zh-Hans" : language;
   const [settings, setSettings] = useState<Settings>();
+  const [firstRun, setFirstRun] = useState(() => {
+    if (!isTauri()) return false;
+    try { return window.localStorage.getItem(introDone) !== "true"; }
+    catch { return true; }
+  });
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState<Action>();
   const [recording, setRecording] = useState(false);
@@ -75,6 +84,17 @@ export default function SettingsPage() {
   const configured = settings && settings.keySource !== "none";
   const fromEnvironment = settings?.keySource === "environment";
   const keyExpanded = !configured || keyMode !== "collapsed";
+
+  const finishIntro = useCallback(() => {
+    setFirstRun(false);
+    try { localStorage.setItem(introDone, "true"); }
+    catch { /* 本次仍然可以进入设置。 */ }
+  }, []);
+
+  useEffect(() => {
+    // 已有凭据的用户以后主动移除密钥时，仍留在设置页。
+    if (firstRun && configured) finishIntro();
+  }, [firstRun, configured, finishIntro]);
 
   useLayoutEffect(() => {
     if (keyMode === "saved") keyPanel.current?.scrollIntoView({ block: "nearest" });
@@ -160,6 +180,21 @@ export default function SettingsPage() {
   }
 
   const disabled = Boolean(busy) || recording;
+  if (firstRun && !settings && !error) return <TitleBar onboarding />;
+  if (firstRun && settings?.keySource === "none") {
+    return (
+      <div className="onboarding">
+        <TitleBar onboarding />
+        <Onboarding busy={disabled} error={error} onEdit={resetFeedback}
+          onSave={apiKey => void change("save_api_key", { apiKey }, "验证通过，密钥已保存")}
+          onSkip={() => { resetFeedback(); finishIntro(); }}
+          onGetKey={() => {
+            resetFeedback();
+            void invoke("open_deepseek_keys").catch(e => setError(String(e)));
+          }} />
+      </div>
+    );
+  }
   return (
     <div className="preferences">
       <TitleBar />
@@ -307,6 +342,8 @@ export default function SettingsPage() {
               <dd>选区与必要语境会发送给 DeepSeek。单击自动选区、粘贴或拖入的图片仅在预览确认后发送。</dd>
               <dt>语音服务</dt>
               <dd>预览示例离线播放。朗读优先使用已有音频，仅在合成时将朗读文字发给 DeepSeek TTS（海星女声），按字符计费。</dd>
+              <dt>版本更新</dt>
+              <dd>通过 GitHub Releases 检查更新，不发送翻译内容或密钥。确认后才下载安装包。</dd>
               <dt>本地存储</dt>
               <dd>{fromEnvironment ? "当前使用环境密钥" : "密钥由 Windows 凭据管理器保存"}。翻译和语音仅缓存在内存中，退出时清空。</dd>
             </dl>
@@ -316,10 +353,13 @@ export default function SettingsPage() {
           try { setMotion(!motion); } catch { setError("无法保存动画设置。"); }
         }} />
       </div>
-      <footer aria-live="polite">
-        {error ? <span className="error" role="alert"><Icon name="alert" />{error}</span> :
-          status ? <span className="success"><Icon name="check" />{status}</span> :
-          <span><Icon name="tray" />关闭设置后，ReadRay 仍在系统托盘运行</span>}
+      <footer>
+        <About disabled={disabled} />
+        <span className="settings-feedback" aria-live="polite">
+          {error ? <span className="error" role="alert"><Icon name="alert" />{error}</span> :
+            status ? <span className="success"><Icon name="check" />{status}</span> :
+            "关闭设置后，ReadRay 仍在系统托盘运行"}
+        </span>
       </footer>
       <Tooltip />
     </div>

@@ -12,6 +12,7 @@ mod secret_store;
 mod selection;
 mod settings;
 mod speech;
+mod updates;
 mod vision;
 mod vision_layout;
 mod windows_uia;
@@ -38,6 +39,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             desktop_lifecycle::show_settings(app)
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, key, event| {
@@ -115,6 +118,8 @@ pub fn run() {
             desktop_lifecycle::open_settings,
             desktop_lifecycle::tray_action,
             settings::get_settings,
+            settings::open_deepseek_keys,
+            updates::update_app,
             settings::set_shortcut,
             settings::save_api_key,
             settings::clear_api_key,

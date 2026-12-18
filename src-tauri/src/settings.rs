@@ -281,6 +281,36 @@ pub(crate) fn ensure_settings(window: &WebviewWindow) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+pub fn open_deepseek_keys(window: WebviewWindow) -> Result<(), String> {
+    ensure_settings(&window)?;
+    open_site(windows::core::w!("https://platform.deepseek.com/api_keys"))
+        .map_err(|_| "无法打开默认浏览器，请访问 platform.deepseek.com/api_keys".into())
+}
+
+// 只接受原生代码中的固定地址，不接收来自 WebView 或更新日志的链接。
+pub(crate) fn open_site(url: windows::core::PCWSTR) -> Result<(), String> {
+    use windows::{
+        core::w,
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            url,
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize <= 32 {
+        return Err("无法打开默认浏览器。".into());
+    }
+    Ok(())
+}
+
 fn validate_api_key_input(api_key: &str) -> Result<&str, String> {
     let trimmed = api_key.trim();
     if trimmed.is_empty() {

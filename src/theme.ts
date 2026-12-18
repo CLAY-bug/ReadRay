@@ -9,7 +9,7 @@ export const themes = [
 ] as const;
 
 export type Theme = typeof themes[number]["id"];
-const storageKey = "readray.focus.theme";
+const storageKey = "readray.desktop.theme";
 
 export function readTheme(): Theme {
   try {
@@ -45,7 +45,7 @@ export function useTheme() {
   return [theme, saveTheme] as const;
 }
 
-const motionKey = "readray.focus.reduceMotion";
+const motionKey = "readray.desktop.reduceMotion";
 function readMotion() {
   try { return window.localStorage.getItem(motionKey) === "true"; }
   catch { return false; }

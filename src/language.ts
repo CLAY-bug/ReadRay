@@ -10,7 +10,7 @@ export const languages = {
 
 export type TargetLanguage = keyof typeof languages;
 export type ResolvedLanguage = Exclude<TargetLanguage, "auto">;
-const key = "readray.focus.targetLanguage";
+const key = "readray.desktop.targetLanguage";
 
 export function readTargetLanguage(): TargetLanguage {
   try {

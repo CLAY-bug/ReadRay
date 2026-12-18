@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="212" height="40" viewBox="0 0 212 40">
+  <title>下载 ReadRay Windows x64 版</title>
+  <rect width="212" height="40" rx="20" fill="#07696c"/>
+  <path fill="white" d="M20 12h7.25v7.25H20zm8.75 0H36v7.25h-7.25zM20 20.75h7.25V28H20zm8.75 0H36V28h-7.25z"/>
+  <text x="101" y="25" text-anchor="middle" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="14" font-weight="600" fill="white">下载 Windows 版</text>
+  <path d="M161 13v14" stroke="#fff" stroke-opacity=".35"/>
+  <text x="182" y="24.5" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="13" fill="#ccfff9">x64</text>
+</svg>

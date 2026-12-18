@@ -17,7 +17,7 @@ export function resolveIcon(id: unknown): AppIcon {
 }
 
 // 桌面端以启动时加载的原生配置为准。仅在独立浏览器预览时使用本地存储。
-const previewKey = "readray.focus.appIcon";
+const previewKey = "readray.desktop.appIcon";
 function initialIcon() {
   try {
     if (!isTauri()) return resolveIcon(window.localStorage.getItem(previewKey));

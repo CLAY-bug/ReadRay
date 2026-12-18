@@ -1,0 +1,180 @@
+.onboarding {
+  --ink: #112f32;
+  --accent: #00716f;
+  --hover: #105a6010;
+  --action: #006f70;
+  --on-action: white;
+  color-scheme: light;
+  color: var(--ink);
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: clamp(42.5%, 70vh, 48%) minmax(0, 1fr);
+  height: 100vh;
+  background: #faf8f4;
+  font-family: Inter, "ReadRay Sans SC", "Microsoft YaHei UI", sans-serif;
+}
+.onboarding .titlebar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  border: 0;
+  background: none;
+}
+.onboarding .titlebar button { color: #627172; }
+.onboarding .intro-film {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline-offset: -3px;
+  background: #083637;
+}
+.intro-film video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* 窗口比原片窄，保留左上角标识和句末标点。 */
+  object-position: 6% center;
+}
+.intro-panel[inert] { visibility: hidden; }
+
+/* 首次开场独立于系统动效偏好，手动跳过时直接可用。底图和面板保持静止。 */
+.intro-panel[data-stage="landed"] .intro-form > :is(.intro-pair, h1, .intro-field, .intro-start, .intro-links) {
+  animation: intro-focus 220ms cubic-bezier(.2,.72,.24,1) var(--entry-delay, 0ms) backwards !important;
+}
+.intro-form h1 { --entry-delay: 25ms; }
+.intro-field { --entry-delay: 50ms; }
+.intro-start { --entry-delay: 75ms; }
+.intro-links { --entry-delay: 100ms; }
+@keyframes intro-focus {
+  from { opacity: 0; transform: translateY(7px); filter: blur(3px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+.intro-ocean {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: #084345;
+  pointer-events: none;
+}
+.intro-panel {
+  z-index: 1;
+  display: flex;
+  overflow: auto;
+  padding: 52px 30px;
+  background:
+    radial-gradient(ellipse 45% 37% at 0 0, #fff9e8ad, transparent 75%),
+    radial-gradient(ellipse 74% 55% at -5% -8%, #ffe4af8a, transparent 74%),
+    #faf8f4;
+}
+.intro-form {
+  position: relative;
+  margin: auto;
+  width: min(86%, 370px);
+  text-align: center;
+}
+.intro-pair {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 30px;
+}
+.intro-pair :is(img, svg) {
+  width: 56px;
+  height: 56px;
+  border-radius: 23%;
+  box-shadow: 0 1px 2px #15383a0a, 0 10px 16px -7px #163f4438;
+}
+.intro-pair span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #91d3c9;
+  box-shadow: -13px 0 #a5dcd2, 13px 0 #a5dcd2;
+}
+.intro-form h1 {
+  margin: 24px 0 32px;
+  font-size: 27px;
+  line-height: 1.3;
+  letter-spacing: -.014em;
+  font-weight: 680;
+}
+.intro-field, .intro-form .intro-start {
+  width: 100%;
+  height: 46px;
+  border-radius: 11px;
+}
+.intro-field {
+  display: flex;
+  align-items: center;
+  background: #ffffffbf;
+  border: 1px solid #b7cdca;
+  box-shadow: inset 0 1px 3px #09232405;
+}
+.intro-field:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px #008a821a;
+}
+.intro-field input {
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  padding: 0 0 0 14px;
+  font: inherit;
+  font-size: 15px;
+  color: inherit;
+  outline: none;
+  border: none;
+  background: none;
+  user-select: text;
+}
+.intro-field input::placeholder { color: #748386; }
+.intro-field input::-ms-reveal { display: none; }
+.intro-field button, .intro-links button {
+  border: 0;
+  background: none;
+  padding: 6px;
+  border-radius: 7px;
+}
+.intro-field button { color: #748386; margin: 0 6px; }
+.intro-form svg { stroke-width: 1.65; }
+.intro-form .intro-start {
+  margin-top: 16px;
+  background: linear-gradient(#007e7c, #005457);
+  border: 1px solid #006465;
+  color: white;
+  box-shadow: inset 0 1px #ffffff40, 0 6px 12px -5px #003e4147;
+  font-weight: 560;
+  font-size: 16px;
+  gap: 10px;
+}
+.intro-start:hover:enabled { filter: brightness(1.09); }
+.intro-start:active:enabled { filter: brightness(.94); }
+.intro-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 17px;
+  margin-top: 22px;
+}
+.intro-links button { color: var(--accent); font-size: 14px; gap: 4px; }
+.intro-links span { width: 1px; height: 15px; background: #b4bfbe; }
+.intro-links button:last-child { color: #607074; }
+#intro-message {
+  position: absolute;
+  inset: calc(100% + 10px) 0 auto;
+  color: #a23528;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 700px) {
+  .onboarding { grid-template-columns: 1fr; }
+  .intro-ocean { display: none; }
+  .intro-panel { padding-inline: 12px; }
+  .intro-form { width: min(100%, 360px); }
+}

@@ -234,7 +234,7 @@ test("设置保留五个可用键盘选择的主题，旧 Arc 偏好回退到 Re
     else delete globalThis.window;
   });
   let saved = "raycast";
-  globalThis.window = { localStorage: { getItem: key => key === "readray.focus.theme" ? saved : null } };
+  globalThis.window = { localStorage: { getItem: key => key === "readray.desktop.theme" ? saved : null } };
   assert.equal(readTheme(), "raycast");
   saved = "arc";
   assert.equal(readTheme(), "readray");
@@ -259,7 +259,7 @@ test("应用图标与主题各自选中，五款均使用独立的 256px 透明�
   }
   const previous = globalThis.window;
   t.after(() => { if (previous) globalThis.window = previous; else delete globalThis.window; });
-  const prefs = { "readray.focus.theme": "linear", "readray.focus.appIcon": "moon" };
+  const prefs = { "readray.desktop.theme": "linear", "readray.desktop.appIcon": "moon" };
   globalThis.window = { localStorage: { getItem: key => prefs[key] ?? null } };
   const html = renderToStaticMarkup(createElement(Settings));
   assert.match(html, /aria-label="更换应用图标"[^>]*><img src="\/branding\/paper-ray-moon.png"/);
@@ -475,7 +475,7 @@ test("目标语言仅提供自动和中英日韩，切换本地设置时同步�
     else delete globalThis.window;
   });
   let saved = null;
-  globalThis.window = {localStorage: {getItem: key => key === "readray.focus.targetLanguage" ? saved : null}};
+  globalThis.window = {localStorage: {getItem: key => key === "readray.desktop.targetLanguage" ? saved : null}};
   assert.deepEqual(Object.keys(languages),["auto","zh-Hans","en","ja","ko"]);
   for (const invalid of [null, "fr", "constructor", "__proto__"]) {
     saved = invalid;
@@ -596,6 +596,26 @@ test("粘贴只读取本次动作的纯文本，忽略 HTML，不写剪贴板", 
   }
 });
 
+test("首次连接总是静音播放开场，播放时可跳过且表单不可交互", async () => {
+  const { default: Onboarding } = await vite.ssrLoadModule("/src/components/Onboarding.tsx");
+  const opening = renderToStaticMarkup(createElement(Onboarding));
+  assert.match(opening, /<video[^>]+first-light\.mp4/);
+  assert.match(opening, /<video[^>]+autoplay[^>]+muted/i);
+  assert.match(opening, /跳过开场动画/);
+  assert.match(opening, /<section[^>]+inert/);
+});
+
+test("首次连接默认隐藏密钥，可获取密钥或稍后配置，验证时禁止再次操作", async () => {
+  const { default: Onboarding } = await vite.ssrLoadModule("/src/components/Onboarding.tsx");
+  const render = (busy, error = "") => renderToStaticMarkup(createElement(Onboarding, { busy, error }));
+  const html = render(false);
+  assert.match(html, /连接 DeepSeek/);
+  assert.match(html, /type="password".*autoComplete="off"/i);
+  assert.match(html, /显示密钥.*开始使用.*获取密钥.*稍后配置/);
+  assert.doesNotMatch(render(true).split("<form")[1], /<button(?![^>]*disabled)/);
+  assert.match(render(false, "验证失败"), /role="alert">验证失败/);
+});
+
 test("设置含实时卡片、减少动态效果、截图绑定和上传告知", () => {
   const html = renderToStaticMarkup(createElement(Settings));
   assert.doesNotMatch(html, /更改快捷键/);
@@ -603,6 +623,34 @@ test("设置含实时卡片、减少动态效果、截图绑定和上传告知",
   assert.match(html,/DeepSeek.*预览确认后发送/);
   assert.match(html,/实时预览.*serendipity.*详细释义.*减少动态效果/);
   assert.equal(preferredAnchoredWidth({kind:"word"}),344);
+});
+
+test("关于入口保留托盘提示，打开前不显示版本和更新按钮", () => {
+  const footer = renderToStaticMarkup(createElement(Settings)).split("<footer>")[1];
+  assert.match(footer, /aria-label="关于 ReadRay".*aria-expanded="false".*关闭设置后，ReadRay 仍在系统托盘运行/);
+  assert.doesNotMatch(footer, /检查更新|立即更新|重启并更新/);
+});
+
+test("关于浮层按更新状态切换按钮，更新说明仅按文本渲染", async () => {
+  const { AboutPanel } = await vite.ssrLoadModule("/src/components/About.tsx");
+  const render = state => renderToStaticMarkup(createElement(AboutPanel, {
+    state: { current: "1.2.3", canInstall: true, ...state }, run: () => {},
+  }));
+  assert.match(render({ phase: "idle" }), /ReadRay.*v1\.2\.3.*检查更新/);
+  assert.match(render({ phase: "current" }), /disabled="".*已是最新版本/);
+  assert.match(render({ phase: "checking" }), /disabled="".*正在检查/);
+  const release = { version: "1.3.0", phase: "available" };
+  const offered = render({ ...release, notes: "<img src=x>" });
+  assert.match(offered, /新版本 v1\.3\.0.*aria-expanded="false".*更新内容.*&lt;img src=x&gt;.*立即更新/);
+  assert.doesNotMatch(offered, /<img|重启并更新/);
+  assert.doesNotMatch(render(release), /更新内容/);
+  assert.match(render({ ...release, canInstall: false }), /前往发布页/);
+  assert.match(render({ ...release, error: "网络异常" }), /role="alert".*网络异常.*重试下载/);
+  const transfer = { ...release, phase: "downloading" };
+  assert.match(render({ ...transfer, progress: 38 }), /disabled="".*<progress.*value="38".*正在下载 38%/);
+  assert.doesNotMatch(render(transfer), /%|重启并更新/);
+  assert.match(render({ ...release, phase: "ready" }), /重启并更新/);
+  assert.match(render({ ...release, phase: "installing" }), /disabled="".*正在启动安装程序/);
 });
 
 test("自动框按窗口层级选择可见面板，跨屏预选裁到光标所在屏幕", async () => {

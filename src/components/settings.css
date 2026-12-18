@@ -600,16 +600,23 @@
 .privacy dd { text-wrap: balance; }
 .privacy dl, .key-controls:not([hidden]) { animation: reveal-settings 150ms var(--ease); }
 @keyframes reveal-settings { from { opacity: 0; transform: translateY(-3px); } }
-.preferences footer span {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+.settings-feedback {
   font-size: 12px;
   line-height: 1.7;
   color: var(--wall-muted);
 }
-.preferences footer svg { margin-top: 2px; }
+.settings-feedback > span {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.settings-feedback svg { margin-top: 2px; }
 .preferences footer {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   background: color-mix(in srgb, var(--base) 38%, transparent);
   padding: 10px 18px;
   border-top: 1px solid var(--line);

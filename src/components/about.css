@@ -1,0 +1,133 @@
+/* 点击区向四周展开，仍使用原托盘图标的 16px 位置。 */
+.about {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 20px;
+}
+.about-trigger {
+  position: absolute;
+  inset: -5px -7px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--wall-muted);
+}
+.about-trigger:is(:hover, :focus-visible, [aria-expanded="true"]):enabled {
+  color: var(--ink);
+  background: var(--hover);
+}
+.about-trigger[data-update] svg { color: var(--accent); }
+.about-trigger :is(circle, path) {
+  transform-origin: 12px 12px;
+  transition: transform 220ms var(--ease), stroke-dasharray 220ms var(--ease), opacity 160ms;
+}
+.about-trigger circle { stroke-dasharray: 81 100; transform: rotate(-7deg); }
+.about-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) .about-ray {
+  transform: translate(.35px, -.85px);
+}
+.about-arrow { opacity: 0; transform: translateY(2px) scale(.75); }
+.about-trigger[data-update] circle { stroke-dasharray: 100 100; transform: rotate(-38deg); }
+.about-trigger[data-update] .about-ray { opacity: 0; transform: translateY(-1px) scale(.7); }
+.about-trigger[data-update] .about-arrow { opacity: 1; transform: none; }
+
+.about-panel {
+  position: absolute;
+  left: -4px;
+  bottom: calc(100% + 15px);
+  width: min(236px, 100vw - 28px);
+  max-height: calc(100vh - 60px);
+  overflow: auto;
+  padding: 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--edge);
+  background: var(--pane), color-mix(in srgb, var(--popup-bg) 88%, transparent);
+  backdrop-filter: blur(24px) saturate(130%);
+  box-shadow: var(--popup-shadow), inset 0 1px var(--glint);
+  font-size: 13px;
+  line-height: 20px;
+  transform-origin: 12px bottom;
+  animation: about-in 180ms var(--ease);
+}
+@keyframes about-in {
+  from { opacity: 0; transform: translateY(5px) scale(.98); }
+}
+[data-theme="raycast"] .about-panel {
+  background: linear-gradient(130deg, #452a31e8, #2d2330ed);
+  border-color: #fdb9b63d;
+}
+.about-brand, .about-release {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 3px;
+}
+.about-brand strong { font-size: 15px; font-weight: 630; margin-right: auto; }
+.about-brand span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.about-brand svg { color: var(--accent); }
+[data-theme="raycast"] .about-brand svg { color: #f6dec5; }
+.about-release { margin-top: 10px; }
+.about-release button {
+  flex: none;
+  font-size: 12px;
+  gap: 1px;
+  padding: 2px;
+  margin: -2px -4px -2px 0;
+  background: transparent;
+  border: 0;
+  color: var(--secondary);
+}
+.about-release button:hover:enabled { color: var(--ink); background: transparent; }
+.about-release svg { transition: transform 180ms var(--ease); }
+.about-release [aria-expanded="true"] svg { transform: rotate(180deg); }
+.about-notes {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 220ms var(--ease), opacity 150ms;
+}
+.about-notes[aria-hidden="false"] { grid-template-rows: 1fr; opacity: 1; }
+.about-notes > div {
+  min-height: 0;
+  max-height: min(160px, 36vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  font-size: 12px;
+  color: var(--secondary);
+  user-select: text;
+}
+.about-notes > div::before { content: ""; display: block; height: 6px; }
+.about-notes > div:focus-visible { outline: 1px solid var(--accent); }
+.about-error { font-size: 12px; color: var(--error); margin: 8px 3px 0; }
+.about-action {
+  width: 100%;
+  margin-top: 11px;
+  height: 32px;
+  position: relative;
+  overflow: hidden;
+  font-weight: 550;
+}
+[data-theme="raycast"] .about-action.primary:enabled {
+  background-image: linear-gradient(110deg, #ff9181, #ff7277);
+}
+.about-action:disabled { color: var(--ink); opacity: 1; }
+.about-action progress {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  appearance: none;
+  accent-color: var(--accent);
+}
+.about-action progress::-webkit-progress-bar { background: transparent; }
+.about-action progress::-webkit-progress-value {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  transition: width 100ms;
+}
+.about-action span { position: relative; }
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .preferences footer .about-panel { background: var(--popup-bg); backdrop-filter: none; }
+}

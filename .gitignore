@@ -30,3 +30,4 @@ src-tauri/target
 
 # 本地设计文件
 design-open-design
+/plan.md

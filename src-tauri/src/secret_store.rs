@@ -1,5 +1,5 @@
-const DEEPSEEK_KEY_TARGET: &str = "ReadRayFocus/DeepSeekApiKey";
-const DEEPSEEK_DISABLED_TARGET: &str = "ReadRayFocus/DeepSeekApiKeyDisabled";
+const DEEPSEEK_KEY_TARGET: &str = "ReadRayDesktop/DeepSeekApiKey";
+const DEEPSEEK_DISABLED_TARGET: &str = "ReadRayDesktop/DeepSeekApiKeyDisabled";
 const DISABLED_MARKER: &[u8] = b"disabled-v1";
 
 pub(crate) enum ApiKeyState {

@@ -1,6 +1,6 @@
 [package]
 name = "readray"
-version = "0.1.1"
+version = "0.2.0"
 description = "Windows 划词翻译工具"
 authors = ["CLAY-bug"]
 edition = "2021"
@@ -13,6 +13,10 @@ edition = "2021"
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "readray_lib"
 crate-type = ["rlib"]
+
+[[test]]
+name = "installer_cleanup"
+path = "windows/cleanup.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -31,6 +35,7 @@ dotenvy = "0.15"
 tauri-plugin-global-shortcut = "2"
 
 [target.'cfg(windows)'.dependencies]
+tauri-plugin-updater = { version = "~2.12.0", default-features = false, features = ["native-tls", "system-proxy"] }
 webview2-com = "0.38.2"
 windows = { version = "0.61.3", features = [
     "Win32_Foundation",

@@ -100,7 +100,7 @@ fn shortcut_folders() -> impl Iterator<Item = PathBuf> {
     let programs = known_folder(&FOLDERID_Programs);
     [
         known_folder(&FOLDERID_Desktop),
-        programs.as_ref().map(|p| p.join("ReadRay Focus")),
+        programs.as_ref().map(|p| p.join("ReadRay")),
         programs,
         known_folder(&FOLDERID_QuickLaunch),
         pinned_folder(),
@@ -283,15 +283,15 @@ mod tests {
         Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_OVERLAPPED},
     };
 
-    const ID: &str = "com.readray.focus";
+    const ID: &str = "com.readray.desktop";
 
     #[test]
     fn shortcuts_and_relaunch_follow_the_icon_without_redirecting_other_copies() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("ReadRay 图标 {}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         let exe = std::env::current_exe().unwrap();
-        let ours = dir.join("ReadRay Focus.lnk");
-        let other = dir.join("ReadRay.lnk");
+        let ours = dir.join("ReadRay.lnk");
+        let other = dir.join("ReadRay (other).lnk");
         let other_exe = exe.with_file_name("other.exe");
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;

@@ -15,7 +15,7 @@ export type Reading = {
 };
 
 // Only a fresh drag may skip preview, after the user has explicitly opted in.
-const directKey = "readray.focus.directCapture";
+const directKey = "readray.desktop.directCapture";
 export function directCaptureEnabled() {
   try { return window.localStorage.getItem(directKey) === "true"; }
   catch { return false; }
