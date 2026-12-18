@@ -8,7 +8,7 @@
 <p align="center">划词或截图，译文就在原文旁。</p>
 
 <p align="center">
-  <a href="https://github.com/CLAY-bug/ReadRay/releases/latest"><img src="docs/images/download.svg" width="212" alt="下载 ReadRay Windows x64 版"></a>
+  <a href="https://github.com/CLAY-bug/ReadRay/releases/latest/download/ReadRay_x64-setup.exe"><img src="docs/images/download.svg" width="212" alt="下载 ReadRay Windows x64 版"></a>
 </p>
 
 <p align="center">
