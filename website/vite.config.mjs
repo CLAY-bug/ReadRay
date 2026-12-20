@@ -106,6 +106,11 @@ function websiteAssets() {
         fileName: "licenses.txt",
         source: notices.map((name) => name + "\n\n" + readFileSync(file("../" + name), "utf8")).join("\n\n"),
       });
+      this.emitFile({
+        type: "asset",
+        fileName: "robots.txt",
+        source: "User-agent: *\nAllow: /\n" + (origin ? "\nSitemap: " + new URL("sitemap.xml", origin).href + "\n" : ""),
+      });
       if (origin)
         this.emitFile({
           type: "asset",

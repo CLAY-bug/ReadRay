@@ -44,8 +44,11 @@ for (const bytes of clips.values()) {
   const id = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
   assert(readFileSync(output("audio/" + id + ".wav")).equals(bytes), "Invalid audio " + id);
 }
+const robots = readFileSync(output("robots.txt"), "utf8");
+assert(robots.startsWith("User-agent: *\nAllow: /\n"));
 if (process.env.SITE_URL) {
   const site = new URL(process.env.SITE_URL);
+  assert(robots.split("\n").includes("Sitemap: " + new URL("sitemap.xml", site).href));
   const cover = new URL("share.jpg", site).href;
   assert(
     html.includes('rel="canonical" href="' + site.href + '"') &&
@@ -62,7 +65,7 @@ if (process.env.SITE_URL) {
   );
 } else {
   assert(
-    !html.includes('rel="canonical"') && !existsSync(output("sitemap.xml")),
+    !html.includes('rel="canonical"') && !existsSync(output("sitemap.xml")) && !robots.includes("Sitemap:"),
     "Unexpected public URL in preview",
   );
   console.log("SITE_URL is unset. Canonical URL, absolute share URLs and sitemap are omitted.");
