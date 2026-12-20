@@ -11,6 +11,8 @@
   <a href="https://github.com/CLAY-bug/ReadRay/releases/latest/download/ReadRay_x64-setup.exe"><img src="docs/images/download.svg" width="212" alt="下载 ReadRay Windows x64 版"></a>
 </p>
 
+<p align="center">官网 · <a href="https://readray.pages.dev/">readray.pages.dev</a></p>
+
 <p align="center">
   <picture>
     <source media="(max-width: 560px)" srcset="docs/images/ray-mobile.webp">
