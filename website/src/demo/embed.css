@@ -1,0 +1,407 @@
+.rr {
+  --app-icon: url("/icon.png");
+  font: 15px/1.55 var(--sans);
+  color: var(--ink);
+  text-shadow: none;
+  text-align: left;
+  --inset: 8px;
+}
+.rr.settings {
+  font-size: 14px;
+  font-weight: 430;
+  border-radius: 17px;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 1px #eaffff48,
+    0 26px 90px #00111780,
+    0 8px 20px #00111742;
+}
+.preferences {
+  height: 100%;
+  min-height: 0;
+}
+/* Match the OS setting even while the interactive module is still downloading. */
+@media (prefers-reduced-motion: reduce) {
+  .rr.settings:not([data-motion]) .motion input {
+    background: var(--action);
+  }
+  .rr.settings:not([data-motion]) .motion input::after {
+    background: var(--on-action);
+    transform: translateX(13px);
+  }
+}
+.settings {
+  height: 100%;
+}
+.rr.settings:has(.reopen) {
+  display: grid;
+  place-items: center;
+  box-shadow: none;
+}
+.reopen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: 13px;
+  background: var(--base);
+}
+.preferences footer {
+  flex: none;
+  min-height: 42px;
+}
+.settings-content,
+.options,
+.rr .result-body {
+  scrollbar-color: color-mix(in srgb, var(--muted) 55%, transparent) transparent;
+  scrollbar-width: thin;
+  overflow-anchor: none;
+}
+.settings .settings-content {
+  margin: 0;
+  min-height: 0;
+}
+.settings .options {
+  min-height: 0;
+  flex: 1 1 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-block: 10px;
+}
+.settings .options:has(.privacy[open], .offline) {
+  overscroll-behavior-y: contain;
+}
+@media (min-width: 941px) {
+  .settings .settings-content {
+    display: flex;
+    flex-direction: column;
+    padding: 18px 24px 0;
+  }
+  .settings .options {
+    padding: 2px 8px 16px 10px;
+    margin: 0 -18px 0 -10px;
+  }
+  .settings .brand,
+  .settings .theme-picker {
+    flex: none;
+  }
+  .settings .theme-picker {
+    margin-bottom: 12px;
+  }
+}
+@media (min-width: 521px) and (max-width: 940px) {
+  .settings .options {
+    padding-bottom: 6px;
+  }
+}
+.settings-body {
+  overflow: hidden;
+  min-height: 0;
+  scrollbar-gutter: auto;
+}
+.settings-content {
+  flex: 1 1 48%;
+  max-width: unset;
+  min-width: 0;
+}
+.preview {
+  position: relative;
+  top: auto;
+  width: 45%;
+  margin: 18px 18px 18px 0;
+  min-height: 478px;
+  min-width: 0;
+  background-size: cover;
+}
+.preview-stage {
+  height: 0;
+  min-height: 0;
+}
+.rr .preview .result-body,
+.rr.site-card .explanation > .result-body {
+  scrollbar-gutter: stable;
+  margin-right: 0;
+  padding-right: 1px;
+}
+
+.rr .result-body:has(.details:not([inert])) {
+  overscroll-behavior-y: auto;
+}
+.rr .result-body:focus-visible {
+  scrollbar-color: var(--muted) transparent;
+}
+.rr .result-body:focus-visible {
+  outline: 1px solid var(--rule);
+  outline-offset: -1px;
+}
+.preview .card {
+  max-height: 100%;
+}
+.settings .offline {
+  padding: 2px 16px 16px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+.settings footer {
+  align-items: center;
+  color: var(--wall-muted);
+}
+.reopen {
+  width: auto;
+  padding: 18px 24px;
+}
+.tool,
+.pin,
+.preview button {
+  cursor: pointer;
+}
+.site-card .card {
+  box-shadow:
+    0 1px #ffffff18 inset,
+    0 14px 40px #08101240,
+    0 2px 6px #02101435;
+}
+.site-card {
+  height: var(--slot, auto);
+  display: flex;
+  flex-direction: column;
+  justify-content: var(--align, start);
+}
+.site-card .word {
+  max-height: var(--slot, clamp(322px, 30vw, 414px));
+}
+.site-card .capture {
+  max-height: var(--slot, 442px);
+}
+.site-card .theme {
+  max-height: var(--slot, 342px);
+}
+.site-card .capture .result-body[data-image] {
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+  margin-right: -9px;
+  padding-right: 3px;
+}
+.site-card .capture .supplement > p {
+  line-height: 1.56;
+}
+@media (max-width: 370px) {
+  .site-card .capture .supplement > p {
+    font-size: 13px;
+    line-height: 1.48;
+  }
+  .site-card .capture .terms {
+    font-size: 13px;
+  }
+  .site-card .capture .translation[data-short="true"] {
+    font-size: 16px;
+  }
+}
+.site-card .capture .supplement {
+  padding-top: 9px;
+}
+.site-card .capture .source {
+  text-wrap: balance;
+}
+.site-card .capture .result-body {
+  --gap: 9px;
+}
+@media (max-width: 1220px) {
+  .site-card .capture .source {
+    line-height: 1.57;
+    font-size: 14px;
+  }
+  .site-card .capture .translation[data-short="true"] {
+    font-size: 17px;
+    text-wrap: balance;
+  }
+  .site-card .capture .supplement > p {
+    font-size: 14px;
+  }
+  .site-card .capture .supplement {
+    padding-top: 7px;
+  }
+}
+.rr .card,
+.rr .result-body {
+  overscroll-behavior: auto;
+}
+.site-card .explanation .gloss {
+  position: static;
+  width: auto;
+  transform: none;
+}
+.rr[data-motion="reduce"] *,
+.rr[data-motion="reduce"] *:before,
+.rr[data-motion="reduce"] *:after {
+  transition: none !important;
+  animation: none !important;
+}
+@media (min-width: 941px) {
+  .preferences .preview {
+    --framing: center / cover;
+  }
+}
+@media (max-width: 940px) {
+  .settings-content {
+    max-width: 550px;
+    width: 100%;
+    padding: 14px 18px;
+  }
+  .preferences {
+    --scene-edge: 100%;
+  }
+  .preview {
+    width: calc(100% - 32px);
+    height: 498px;
+    margin: 0 auto 16px;
+    min-height: 0;
+  }
+  .settings-body {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .settings-content {
+    display: contents;
+  }
+  .settings-content > .brand,
+  .settings-content > .theme-picker {
+    margin-inline: 16px;
+  }
+  .settings .options {
+    order: 1;
+    padding: 2px 10px 6px 16px;
+  }
+  .settings .options:has(.privacy[open], .offline) {
+    overscroll-behavior-y: contain;
+  }
+  .settings .options > * {
+    --row-inset: 12px;
+    --row-gap: 8px;
+    --tile-size: 24px;
+  }
+  .settings-content > .brand {
+    margin-top: 16px;
+  }
+  .preview {
+    order: 0;
+    margin-top: 0;
+    flex: none;
+  }
+  .preferences footer {
+    align-items: center;
+    height: 46px;
+    padding: 5px 12px;
+    overflow: auto;
+  }
+  .privacy {
+    margin-bottom: 3px;
+  }
+  .settings-body > .preview {
+    margin-bottom: 12px;
+  }
+  .settings .settings-body .preview {
+    --framing: center / cover;
+  }
+}
+
+@media (max-width: 520px) {
+  .settings-content > .brand,
+  .settings-content > .theme-picker {
+    margin-inline: 12px;
+  }
+  .settings .options {
+    padding: 1px 6px 8px 12px;
+  }
+  .settings .options > .setting,
+  .settings .options > .privacy {
+    --row-inset: 10px;
+    --row-gap: 7px;
+    --tile-size: 18px;
+  }
+  .settings .options > .setting :is(h2, .shortcut, .capture-option) {
+    font-size: 12px;
+  }
+  .settings .options > .setting .tile {
+    display: none;
+  }
+  .settings-body .capture-option {
+    padding-inline: 10px;
+  }
+  .preview {
+    width: calc(100% - 20px);
+    height: 485px;
+    min-height: 0;
+    padding: 12px;
+  }
+  .preview-stage {
+    min-height: 0;
+  }
+  .preview-title {
+    font-size: 12px;
+    gap: 5px;
+  }
+  .motion {
+    font-size: 11px;
+    gap: 4px;
+  }
+  .preview-languages {
+    --item-width: 37px;
+  }
+  .card {
+    --inset-x: 14px;
+  }
+  .preview .card {
+    font-size: 14px;
+  }
+  .settings-body .preview-modes:not(.preview-languages) {
+    --item-width: 48px;
+  }
+  .settings .shortcut kbd {
+    min-width: 0;
+    padding-inline: 6px;
+  }
+  .setting .service-name p,
+  .capture-option #capture-help {
+    font-size: 11px;
+  }
+  .privacy summary span:last-of-type {
+    font-size: 10px;
+  }
+  .site-card .result-tools {
+    gap: 1px;
+  }
+}
+@media (max-width: 370px) {
+  .preview-title i,
+  .settings-body .shortcut svg,
+  .settings-body .service-name p,
+  .privacy summary span:last-of-type {
+    display: none;
+  }
+  .settings-body .shortcut kbd {
+    padding-inline: 4px;
+    font-size: 11px;
+  }
+  .settings .options > .setting {
+    --row-inset: 7px;
+  }
+  .settings-body .setting-row {
+    gap: 4px;
+  }
+  .settings-content > .brand p {
+    font-size: 11px;
+  }
+  .settings-body .theme-name {
+    font-size: 11px;
+  }
+  .result-tools .tool {
+    padding-inline: 5px;
+  }
+}
+
+/* The compact settings preview defers the full landscape until the theme gallery. */
+.settings[data-theme="readray"] .preview {
+  --landscape: url("../images/preview.webp");
+}

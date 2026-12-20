@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>ReadRay · Windows 划词翻译与截图翻译工具</title>
+    <meta
+      name="description"
+      content="ReadRay 是一款开源的 Windows 跨应用翻译工具。划词、截图或直接输入，在原文旁查看译文、语境释义和长难句解析，在线试听海星女声。"
+    />
+    <meta name="theme-color" content="#031a20" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ReadRay" />
+    <meta property="og:title" content="ReadRay · 屏幕所及，随处可译" />
+    <meta property="og:description" content="在 Windows 上划词、截图或直接输入，译文就在原文旁。" />
+    <meta property="og:image:alt" content="ReadRay 纸鳐穿过海面下的光束，屏幕所及，随处可译" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/png" href="./icon.png" />
+    <link rel="stylesheet" href="./src/site.css" />
+    <link rel="stylesheet" href="./src/hero.css" />
+    <link rel="preload" as="image" href="./src/images/preview.webp" fetchpriority="low" />
+  </head>
+  <body id="home">
+    <svg style="position: absolute; width: 0; height: 0" aria-hidden="true">
+      <defs>
+        <symbol id="win" viewBox="0 0 20 20">
+          <path d="M0 0h9v9H0zm11 0h9v9h-9zM0 11h9v9H0zm11 0h9v9h-9z" />
+        </symbol>
+        <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13" /></symbol>
+        <symbol id="play" viewBox="0 0 24 24">
+          <path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 5q7 7 0 14" />
+        </symbol>
+        <symbol id="copy" viewBox="0 0 24 24">
+          <rect x="8" y="8" width="13" height="13" rx="2" />
+          <path d="M4 16H3V3h13v1" />
+        </symbol>
+        <symbol id="replay" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7" /></symbol>
+      </defs>
+    </svg>
+    <header class="masthead">
+      <a class="logo" href="#home" aria-label="ReadRay，回到首页并重播入场动效" title="回到首页，重播入场动效"
+        ><img alt="" src="./icon.png" />ReadRay</a
+      >
+      <nav aria-label="主导航">
+        <a href="#trial">在线体验</a
+        ><a href="https://github.com/CLAY-bug/ReadRay#快速上手" target="_blank" rel="noopener">使用指南</a
+        ><a href="https://github.com/CLAY-bug/ReadRay" target="_blank" rel="noopener" class="toplink"
+          >GitHub <svg><use href="#out" /></svg
+        ></a>
+      </nav>
+      <a
+        class="nav-download"
+        href="https://github.com/CLAY-bug/ReadRay/releases/latest/download/ReadRay_x64-setup.exe"
+        ><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" /></svg
+        >下载</a
+      >
+    </header>
+    <main>
+      <section class="hero" id="intro" aria-label="ReadRay">
+        <div class="scene sea-stage" aria-hidden="true">
+          <div class="ocean-world">
+            <picture>
+              <source
+                type="image/avif"
+                sizes="(max-width: 800px) 150vw, (min-width: 2000px) 2000px, 100vw"
+                srcset="./src/images/ocean-1080.avif 1080w, ./src/images/ocean.avif 1672w"
+              />
+              <img
+                class="sunwater"
+                src="./src/images/ocean.webp"
+                width="1672"
+                height="941"
+                alt=""
+                fetchpriority="high"
+                decoding="async"
+                draggable="false"
+              />
+            </picture>
+            <div class="sea-haze"></div>
+            <div class="hero-manta"></div>
+            <div class="rays-light"><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="specks"></div>
+          </div>
+        </div>
+        <div class="flow-lockup">
+          <!-- prettier-ignore -->
+          <h1 aria-label="屏幕所及，随处可译"><span class="flow-first">屏幕所及，</span><span class="flow-last"><span class="flow-ink">随处可译</span></span></h1>
+          <svg class="ribbon" viewBox="0 0 720 168" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="wake" x1="0" x2="1">
+                <stop stop-color="#ae8247" stop-opacity="0" />
+                <stop offset=".28" stop-color="#ffd384" stop-opacity=".56" />
+                <stop offset=".57" stop-color="#ffedbb" />
+                <stop offset=".72" stop-color="#ffcb81" stop-opacity=".8" />
+                <stop offset="1" stop-color="#ffcb81" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="wave-front" x1="0" x2="1">
+                <stop stop-color="#f9bd59" stop-opacity="0" />
+                <stop offset=".84" stop-color="#ffdaa0" />
+                <stop offset="1" stop-color="#fffce1" />
+              </linearGradient>
+              <radialGradient id="pearl">
+                <stop stop-color="#ffffe8" />
+                <stop offset=".23" stop-color="#ffd992" stop-opacity=".81" />
+                <stop offset="1" stop-color="#ffb044" stop-opacity="0" />
+              </radialGradient>
+              <clipPath id="wake-reveal"><rect width="235" height="168" /></clipPath>
+              <path id="arc" pathLength="1" d="M25 51 C77 51 101 77 177 77" />
+            </defs>
+            <g class="wake" clip-path="url(#wake-reveal)">
+              <use href="#arc" stroke="url(#wake)" stroke-width="15" filter="blur(9px)" opacity=".38" />
+              <use href="#arc" stroke="url(#wake)" stroke-width="4.5" filter="blur(3px)" opacity=".86" />
+              <use href="#arc" stroke="url(#wake)" stroke-width="1.35" />
+              <path d="M82 60 Q103 66 133 74 Q105 69 82 60" fill="#fff9d5" />
+            </g>
+            <g class="traveller" opacity="0">
+              <path
+                d="M-132 -6 Q-54 9 0 0"
+                stroke="url(#wave-front)"
+                stroke-width="3.4"
+                filter="blur(3px)"
+                opacity=".72"
+              />
+              <path d="M-132 -6 Q-54 9 0 0" stroke="url(#wave-front)" stroke-width="1.25" />
+              <ellipse rx="33" ry="17" fill="url(#pearl)" opacity=".54" />
+              <ellipse rx="19" ry="4" fill="url(#pearl)" />
+              <circle r="2.4" fill="#fffdea" />
+            </g>
+          </svg>
+          <div class="flow-action">
+            <a
+              class="download"
+              href="https://github.com/CLAY-bug/ReadRay/releases/latest/download/ReadRay_x64-setup.exe"
+              ><svg><use href="#win" /></svg>下载 Windows 版</a
+            >
+          </div>
+        </div>
+      </section>
+
+      <section id="trial" aria-label="ReadRay 客户端体验">
+        <div id="client" data-embed><!--trial--></div>
+        <a class="demo-fallback" href="https://github.com/CLAY-bug/ReadRay#快速上手"
+          >ReadRay · 查看使用指南</a
+        >
+      </section>
+      <section class="pick" id="word" aria-label="划词翻译">
+        <!-- prettier-ignore -->
+        <div class="ray-line" lang="en">A <button class="ray" aria-label="ray of light" aria-pressed="false">ray<span lang="zh">光束</span></button> of light <span class="half">fell on a passing <button class="ray" aria-pressed="true" aria-label="passing ray">ray<span lang="zh">鳐鱼</span></button>.</span></div>
+      </section>
+      <section class="atlas">
+        <div class="scene" aria-hidden="true"></div>
+        <div class="text explain">
+          <h2>先看词义，<br />再看用法。</h2>
+          <p>选中文字，双击<kbd>左 Alt</kbd>。<br />展开释义，查看搭配和例句。</p>
+          <button class="link say">
+            <svg><use href="#play" /></svg>听听发音
+          </button>
+        </div>
+        <div id="word-card" data-embed class="word-position"></div>
+        <div class="text capture-copy">
+          <h2>选不中的字，<br />框起来翻译。</h2>
+          <p>框选图片中的文字，确认后查看译文。</p>
+          <div class="keys"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd></div>
+        </div>
+        <div id="capture" class="frame" lang="en">
+          <i></i><i></i><i></i><i></i>Manta rays glide through the water<br />with slow, graceful movements.
+        </div>
+        <div id="capture-card" data-embed class="shot-position" aria-label="截图翻译示例"></div>
+      </section>
+      <section class="rain" id="input">
+        <div class="scene" aria-hidden="true"></div>
+        <div class="quiet">
+          <p>
+            没选中文字时，双击 <span class="key-split"><kbd>左 Alt</kbd>，</span
+            ><span class="clause">就能输入或粘贴一段话。</span>
+          </p>
+          <div class="example">
+            <span id="sample">The bookshop by the lake is still open.</span>
+            <output id="answer">湖边的书店还开着。</output>
+          </div>
+          <div class="switch" aria-label="示例译文语言">
+            <button aria-pressed="true">中文</button><button aria-pressed="false">英语</button
+            ><button aria-pressed="false">日本語</button><button aria-pressed="false">한국어</button
+            ><button id="next" aria-label="换一句" title="换一句">
+              <svg><use href="#replay" /></svg></button
+            ><button data-copy="answer" aria-label="复制译文" title="复制译文">
+              <svg><use href="#copy" /></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+      <section class="themes" id="theme" aria-label="外观主题">
+        <div class="scene" aria-hidden="true"></div>
+        <h2>换一种阅读心情。</h2>
+        <div id="theme-card" data-embed></div>
+        <div class="palette" aria-label="主题预览"></div>
+      </section>
+      <footer id="get" class="site-foot">
+        <div class="foot-wrap">
+          <div class="foot-grid">
+            <div class="foot-brand">
+              <a class="logo" href="#home"><img alt="" src="./icon.png" />ReadRay</a>
+              <a
+                class="download"
+                href="https://github.com/CLAY-bug/ReadRay/releases/latest/download/ReadRay_x64-setup.exe"
+                ><svg><use href="#win" /></svg>下载 Windows 版</a
+              >
+            </div>
+            <nav aria-label="产品">
+              <h2>产品</h2>
+              <a href="#word">划词翻译</a>
+              <a href="#capture">截图翻译</a>
+              <a href="#input">输入翻译</a>
+              <a href="#theme">外观主题</a>
+            </nav>
+            <nav aria-label="支持">
+              <h2>支持</h2>
+              <a href="#trial">在线体验</a>
+              <a href="https://github.com/CLAY-bug/ReadRay#快速上手">快速上手</a>
+              <a href="https://github.com/CLAY-bug/ReadRay/releases">更新日志</a>
+              <a href="https://github.com/CLAY-bug/ReadRay/issues">问题反馈</a>
+            </nav>
+            <nav aria-label="开源">
+              <h2>开源</h2>
+              <a href="https://github.com/CLAY-bug/ReadRay"
+                >GitHub <svg aria-hidden="true"><use href="#out" /></svg
+              ></a>
+              <a href="https://github.com/CLAY-bug/ReadRay/blob/main/docs/WINDOWS_ENVIRONMENT.md">开发文档</a>
+              <a href="https://github.com/CLAY-bug/ReadRay/blob/main/LICENSE">MIT 许可</a>
+            </nav>
+          </div>
+          <div class="foot-baseline">
+            <span lang="en">© 2026 CLAY-bug</span
+            ><a href="#home"
+              >回到顶部 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7" /></svg
+            ></a>
+          </div>
+        </div>
+      </footer>
+    </main>
+    <div role="status" id="toast"></div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,110 @@
+{
+  "ray": {
+    "file": "01-ray.wav",
+    "pcm": "ce7cba0f2afb891ee30fd1f4a8a6486917ba8c28eeb7a48714763302d137a7ec"
+  },
+  "Manta rays glide through the water with slow, graceful movements.": {
+    "file": "02-manta-rays-glide-through-the-water-with-slow-graceful-movements.wav",
+    "pcm": "ed4b6094ffb5ef15e4e0708ded34e26ea792d29343df9e7808c2d5fefa6e3ac4"
+  },
+  "Manta": {
+    "file": "03-manta.wav",
+    "pcm": "87eb3e8b927b65abc753664844f4454bf97fd1f452776e0470d0bb15d18ec6ae"
+  },
+  "rays": {
+    "file": "04-rays.wav",
+    "pcm": "2d68f33fc990a2e622d16e396a96bf0033a799754fc92b6dc5e75a8c7f863535"
+  },
+  "glide": {
+    "file": "05-glide.wav",
+    "pcm": "fc2c193f7c72e75e6b46a537e63ff1494e67cc66d359a3149c14fe52c2a18ede"
+  },
+  "through": {
+    "file": "06-through.wav",
+    "pcm": "9c0430d87eb8f8c4f4bd175b5754a6f6c636e97d1318284d0d7ac54f9a8d7d80"
+  },
+  "the": {
+    "file": "07-the.wav",
+    "pcm": "274e3b5f869eefa8580e9900be45bca7bd52a089b582abaa1b7c79dc69645870"
+  },
+  "water": {
+    "file": "08-water.wav",
+    "pcm": "6e61fa7c13e845c72078c532ad7a9caecdb653927a0ed9c2d6b83503d8f8da48"
+  },
+  "with": {
+    "file": "09-with.wav",
+    "pcm": "c463d85a4fa3ab29cad612a70db48be1d894f0db34c9d9baf83e43d1a58bf354"
+  },
+  "slow": {
+    "file": "10-slow.wav",
+    "pcm": "531bec150c5aac09d0565c236d43fe16e20d5fa97f7c02b08fb2c76c954fc5b8"
+  },
+  "graceful": {
+    "file": "11-graceful.wav",
+    "pcm": "c8212af55f88d23f801057b22812e0107829daf3879b59ae8d049862056379f2"
+  },
+  "movements": {
+    "file": "12-movements.wav",
+    "pcm": "92868e40b8702a4a4a2db752f754b29d63b6b15be489c1f6d1222dfbbd95518c"
+  },
+  "A ray of light fell on a passing ray.": {
+    "file": "13-a-ray-of-light-fell-on-a-passing-ray.wav",
+    "pcm": "c6b0aa93a7f12a218dff7c8c9af3661037cc1477770b3910e3243ed44fccae3e"
+  },
+  "Manta rays": {
+    "file": "14-manta-rays.wav",
+    "pcm": "c2b0ef0c8cdfc53339ff01c2e6476476398a734a811ac47d78e9658e3f0ca9cb"
+  },
+  "Manta rays glide": {
+    "file": "15-manta-rays-glide.wav",
+    "pcm": "bcdb27ebb3a2f6382c59dcc84f177a37a7ee582fe38388f70975ed9cdd0d7ef6"
+  },
+  "Manta rays glide through the water": {
+    "file": "16-manta-rays-glide-through-the-water.wav",
+    "pcm": "0561557defcfdb664875f762d2dba6dbb70b8b0737a82caeaa1e5d1a26d942f4"
+  },
+  "rays glide": {
+    "file": "17-rays-glide.wav",
+    "pcm": "5804ecbf2f307b2717330a2e06a6ff7625d12bf0b59571d84fc56755e853ab7b"
+  },
+  "glide through": {
+    "file": "18-glide-through.wav",
+    "pcm": "744cef17133fd27e199ac3738ae4d61ae78b1fead36423fea8fc2489e6cd0a10"
+  },
+  "glide through the water": {
+    "file": "19-glide-through-the-water.wav",
+    "pcm": "956a9522e57feb2200e8a16827abb56c79046270fad3e4bf61356804d86f2980"
+  },
+  "through the water": {
+    "file": "20-through-the-water.wav",
+    "pcm": "ae36d8d69bb75b35191b7d90755d110cd99d3e4c3f255cbdb0d943c82669f1d8"
+  },
+  "the water": {
+    "file": "21-the-water.wav",
+    "pcm": "dc0e13b81fc0a0e79533e9d50244bcce36d02c53c3ff86957a45194819365191"
+  },
+  "with slow, graceful movements": {
+    "file": "22-with-slow-graceful-movements.wav",
+    "pcm": "683b91f60a8e94938b74d611674ab6f70e53063eb37a162c420a02e54e64d8eb"
+  },
+  "slow, graceful movements": {
+    "file": "23-slow-graceful-movements.wav",
+    "pcm": "5f3525bc04562110923f81bf648c51a0873c9fc31c9e59aed7d36ff03290db06"
+  },
+  "graceful movements": {
+    "file": "24-graceful-movements.wav",
+    "pcm": "c512e8ab86e7e6b65cd30a55ef02565ce361e409b22b0e53ae9ceeba20000bd2"
+  },
+  "slow, graceful": {
+    "file": "25-slow-graceful.wav",
+    "pcm": "f5b01210017a46bacff6511458e06de0b0480ef860c75b96f8abc28c4f551d03"
+  },
+  "glide through the water with slow, graceful movements": {
+    "file": "26-glide-through-the-water-with-slow-graceful-movements.wav",
+    "pcm": "c708b44236f6436fb8c54bda1d0bc2c2f9846f90c1774457b8f71cddeb68a035"
+  },
+  "Manta rays glide through the water with slow, graceful movements": {
+    "file": "27-manta-rays-glide-through-the-water-with-slow-graceful-movements.wav",
+    "pcm": "95aada41f9768b1c35d3f952cae814f560dd5bfc23819fb7b08bdb5ca7f072a3"
+  }
+}

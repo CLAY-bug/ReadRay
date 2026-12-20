@@ -1,0 +1,328 @@
+/* The same wide photograph, two depth planes and purely procedural light. */
+#intro {
+  --u: 1cqw;
+  position: relative;
+  height: 44cqw;
+  padding: 14.85cqw 0 0 8cqw;
+}
+#intro .sea-stage {
+  top: 0;
+  width: 100%;
+  height: 57cqw;
+  mask-image: linear-gradient(#000 63%, transparent 98%);
+  overflow: hidden;
+  background: #031a20;
+}
+.ocean-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  aspect-ratio: 1672/941;
+  isolation: isolate;
+}
+.ocean-world .sunwater,
+.sea-haze,
+.hero-manta,
+.rays-light,
+.specks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.hero-manta {
+  mask-image: linear-gradient(to bottom, transparent 7%, #000 11.2% 56%, transparent 72%);
+  pointer-events: none;
+}
+.hero-manta img {
+  position: absolute;
+  left: -0.5%;
+  top: -0.5%;
+  width: 101%;
+  height: 101%;
+  display: block;
+  mask-image: linear-gradient(to right, transparent 29%, #000 39%);
+  transform-origin: 67% 32%;
+  animation: manta-drift 10.8s cubic-bezier(0.4, 0, 0.6, 1) infinite both;
+}
+@keyframes manta-drift {
+  0%,
+  100% {
+    transform: translate3d(0.08%, 0.73%, 0) rotate(0.26deg);
+  }
+  50% {
+    transform: translate3d(-0.34%, -0.66%, 0) rotate(-0.33deg);
+  }
+}
+.sea-haze {
+  background: radial-gradient(ellipse closest-side at 79% 10%, #fff0d943, transparent);
+  mix-blend-mode: screen;
+  animation: tide 9s ease-in-out infinite alternate;
+}
+@keyframes tide {
+  from {
+    opacity: 0.15;
+    transform: translate3d(-8%, -5%, 0);
+  }
+  to {
+    opacity: 0.92;
+    transform: translate3d(4%, 0, 0);
+  }
+}
+.rays-light {
+  mix-blend-mode: screen;
+  mask-image: linear-gradient(transparent, #000 11%, #000 40%, transparent 91%);
+}
+.rays-light i {
+  position: absolute;
+  display: block;
+  left: var(--x);
+  top: -8%;
+  width: var(--w);
+  height: 131%;
+  mask-image: linear-gradient(transparent, #000 9% 52%, transparent 97%);
+  transform-origin: 50% top;
+  opacity: 0;
+  background: linear-gradient(to right, transparent, #ffebc6 41%, #e8f9ff 55%, transparent);
+  animation: shaft var(--t) ease-in-out var(--d) infinite alternate;
+}
+.rays-light i:nth-child(1) {
+  --x: 79%;
+  --w: 5%;
+  --angle: 48deg;
+  --t: 7.8s;
+  --d: -1.6s;
+}
+.rays-light i:nth-child(2) {
+  --x: 82%;
+  --w: 1.7%;
+  --angle: 45deg;
+  --t: 6.9s;
+  --d: -6s;
+}
+.rays-light i:nth-child(3) {
+  --x: 87%;
+  --w: 8%;
+  --angle: 32deg;
+  --t: 9.9s;
+  --d: -2.4s;
+}
+.rays-light i:nth-child(4) {
+  --x: 91%;
+  --w: 2%;
+  --angle: 24deg;
+  --t: 5.3s;
+  --d: -2s;
+}
+.rays-light i:nth-child(5) {
+  --x: 94%;
+  --w: 4%;
+  --angle: 18deg;
+  --t: 8.8s;
+  --d: -6.1s;
+}
+@keyframes shaft {
+  0% {
+    transform: rotate(calc(var(--angle) - 2.3deg));
+    opacity: 0.005;
+  }
+  55% {
+    opacity: 0.066;
+  }
+  100% {
+    transform: rotate(calc(var(--angle) + 2.9deg));
+    opacity: 0.021;
+  }
+}
+.specks i {
+  position: absolute;
+  width: var(--diameter);
+  height: var(--diameter);
+  border-radius: 100%;
+  background: #fff5d7;
+  opacity: 0;
+  box-shadow: 0 0 3px #d1ffef8c;
+  animation: rise var(--cycle) ease-in-out var(--delay) infinite;
+}
+@keyframes rise {
+  0% {
+    opacity: 0;
+    transform: translate(0, 8px);
+  }
+  33% {
+    opacity: var(--light);
+  }
+  70% {
+    opacity: calc(var(--light) * 0.42);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--wind), var(--rise));
+  }
+}
+#intro.offstage .ocean-world * {
+  animation-play-state: paused;
+}
+.flow-lockup {
+  position: relative;
+  width: calc(34 * var(--u));
+  text-align: left;
+}
+.flow-lockup h1 {
+  font-family: var(--serif);
+  white-space: nowrap;
+  font-weight: 400;
+  position: relative;
+  letter-spacing: normal;
+  margin: 0;
+  text-wrap: nowrap;
+  color: #fff7e9;
+}
+.flow-first,
+.flow-last,
+.flow-ink {
+  display: block;
+  width: max-content;
+}
+.flow-first {
+  font-size: calc(3.57 * var(--u));
+  line-height: 1.2;
+  letter-spacing: 0.225em;
+  padding-left: calc(0.22 * var(--u));
+}
+.flow-last {
+  margin-left: calc(8.63 * var(--u));
+  margin-top: calc(0.37 * var(--u));
+  font-size: calc(5.9 * var(--u));
+  line-height: 1.17;
+  letter-spacing: 0.005em;
+}
+.flow-ink {
+  background: linear-gradient(175deg, #fff9ed 0%, #fff8eb 42%, #e6f6e9 60%, #a0efd5 84%, #83dac7 100%);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  padding: 0 0.08em;
+  margin-inline: -0.08em;
+}
+#intro .flow-action {
+  margin-top: calc(2.94 * var(--u));
+  width: max-content;
+  display: flex;
+}
+#intro .download {
+  margin: 0;
+}
+#intro .ribbon {
+  display: block;
+  width: calc(38.05 * var(--u));
+  height: auto;
+  position: absolute;
+  left: 0;
+  top: calc(3.68 * var(--u));
+  overflow: visible;
+  pointer-events: none;
+  stroke: none;
+}
+.flow-ready #intro:not(.arrived) :is(.flow-first, .flow-last, .flow-action, .wake) {
+  opacity: 0;
+}
+
+@media (min-width: 801px) and (max-width: 1424px) {
+  #intro {
+    --safe: max(0px, calc(94px - 6.6cqw));
+    height: calc(44cqw + var(--safe));
+    padding-top: calc(14.85cqw + var(--safe));
+  }
+  #intro .sea-stage {
+    height: calc(57cqw + var(--safe));
+  }
+  .ocean-world {
+    top: var(--safe);
+    mask-image: linear-gradient(transparent, #000 8%);
+  }
+}
+@media (max-width: 800px) {
+  #intro {
+    --u: min(2.32cqw, 14.5px);
+    height: auto;
+    padding: calc(56cqw + 40px) 0 clamp(62px, 16cqw, 102px);
+  }
+  #intro .sea-stage {
+    height: calc(85cqw + 68px);
+    top: 0;
+    mask-image: linear-gradient(#000 50%, transparent 96%);
+  }
+  .ocean-world {
+    width: 150%;
+    left: -50%;
+    top: clamp(2px, calc(86px - 9.7cqw), 58px);
+    mask-image: linear-gradient(transparent, #000 10%, #000);
+  }
+  .flow-lockup {
+    margin: auto;
+  }
+  #intro .flow-action {
+    margin-top: calc(3.36 * var(--u));
+  }
+  #intro .download {
+    padding: 0.84em 1.5em;
+    gap: 9px;
+  }
+}
+@media (max-width: 420px) {
+  #intro .download {
+    font-size: 14px;
+  }
+}
+@media (forced-colors: active) {
+  .flow-ink {
+    color: CanvasText;
+    background: none;
+  }
+}
+
+/* The entry script normally takes over before the first delay ends. On a slow
+   connection CSS completes the reveal, even if the script never arrives. */
+@media (scripting: enabled) and (prefers-reduced-motion: reduce) {
+  :is(html:not(.flow-ready) #intro, #intro.css-intro) :is(.flow-first, .flow-last, .wake, .flow-action:not(:focus-within)) {
+    animation: flow-glow 420ms ease-out 480ms backwards !important;
+  }
+}
+@media (scripting: enabled) and (prefers-reduced-motion: no-preference) {
+  :is(html:not(.flow-ready) #intro, #intro.css-intro) .flow-first {
+    animation: flow-in 420ms ease-out 480ms backwards;
+  }
+  :is(html:not(.flow-ready) #intro, #intro.css-intro) .wake {
+    animation: flow-glow 300ms ease-out 640ms backwards;
+  }
+  :is(html:not(.flow-ready) #intro, #intro.css-intro) .flow-last {
+    animation: flow-sweep 620ms ease-in-out 690ms backwards;
+  }
+  :is(html:not(.flow-ready) #intro, #intro.css-intro) .flow-action:not(:focus-within) {
+    animation: flow-in 380ms ease-out 1060ms backwards;
+  }
+}
+@keyframes flow-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+@keyframes flow-glow {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes flow-sweep {
+  from {
+    clip-path: inset(0 100% 0 0);
+    transform: translateY(0.095em);
+  }
+  to {
+    clip-path: inset(0);
+    transform: translateY(0);
+  }
+}
