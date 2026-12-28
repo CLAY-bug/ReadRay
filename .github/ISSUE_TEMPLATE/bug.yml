@@ -1,0 +1,10 @@
+name: 反馈问题
+description: ReadRay 的某个行为不符合预期
+body:
+  - type: textarea
+    attributes:
+      label: 遇到了什么问题？
+      description: 说说你做了什么、实际发生了什么、原本期待什么。截图请先遮住敏感信息。
+      placeholder: 例如，在副屏选中文字后，翻译浮窗出现在主屏。我希望它显示在选区旁边。
+    validations:
+      required: true
