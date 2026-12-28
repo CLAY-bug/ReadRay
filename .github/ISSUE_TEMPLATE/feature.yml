@@ -1,0 +1,9 @@
+name: 功能建议
+description: 提出新功能或改进现有体验
+body:
+  - type: textarea
+    attributes:
+      label: 你希望在哪种场景下做到什么？
+      placeholder: 例如，连续阅读英文论文时，我想用快捷键找回上一次翻译，省得回去重新划词。
+    validations:
+      required: true
