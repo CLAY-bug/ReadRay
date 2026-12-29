@@ -76,9 +76,9 @@ export function LookupAction({ phrase, text, lookup }: {phrase?: Phrase; text: s
   </button>;
 }
 
-export function SourceTools({ text, spokenInFooter }: {text: string; spokenInFooter?: string}) {
+export function SourceTools({ text, spokenInFooter, speechText = text }: {text: string; spokenInFooter?: string; speechText?: string}) {
   return <>
-    {spokenInFooter !== text && <Speak text={text} />}
+    {spokenInFooter !== speechText && <Speak text={speechText} />}
     <Copy text={text} label="复制原文" />
   </>;
 }
@@ -90,8 +90,8 @@ function textOffset(el: HTMLElement, node: Node, offset: number) {
   return before.toString().length;
 }
 
-export function Source({ text, lookup, spokenInFooter, onPhrase }: {
-  text: string; lookup?: Lookup; spokenInFooter?: string; onPhrase?: (phrase?: Phrase) => void;
+export function Source({ text, lookup, spokenInFooter, speechText, onPhrase }: {
+  text: string; lookup?: Lookup; spokenInFooter?: string; speechText?: string; onPhrase?: (phrase?: Phrase) => void;
 }) {
   const [phrase, setPhrase] = useState<Phrase>();
   const update = onPhrase ?? setPhrase;
@@ -200,7 +200,7 @@ export function Source({ text, lookup, spokenInFooter, onPhrase }: {
     </p>
     {!onPhrase && <div className="source-actions">
       <LookupAction phrase={phrase} text={text} lookup={lookup} />
-      <SourceTools text={text} spokenInFooter={spokenInFooter} />
+      <SourceTools text={text} spokenInFooter={spokenInFooter} speechText={speechText} />
     </div>}
   </div>;
 }
