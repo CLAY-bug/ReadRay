@@ -1,6 +1,6 @@
 [package]
 name = "readray"
-version = "0.2.0"
+version = "0.2.1"
 description = "Windows 划词翻译工具"
 authors = ["CLAY-bug"]
 edition = "2021"
