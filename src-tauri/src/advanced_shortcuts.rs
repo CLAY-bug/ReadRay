@@ -33,6 +33,7 @@ mod platform {
     };
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::UI::{
+        Input::KeyboardAndMouse::GetAsyncKeyState,
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::{
             CallNextHookEx, GetMessageW, SetWindowsHookExW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG,
@@ -442,12 +443,9 @@ mod platform {
         if recording_only && state.recording.is_none() {
             return false;
         }
-        let repeat = if key_down {
-            !state.pressed.insert(virtual_key)
-        } else {
-            state.pressed.remove(&virtual_key);
-            false
-        };
+        let repeat = state.update_pressed(virtual_key, key_down, |vk| unsafe {
+            GetAsyncKeyState(vk as i32) < 0
+        });
 
         let regular_key_down = key_down && !repeat && !is_modifier(virtual_key);
         let recorded_chord = regular_key_down
@@ -527,6 +525,22 @@ mod platform {
     }
 
     impl HookState {
+        // 返回是否为自动重复。低级钩子收到按下事件时，当前键的异步状态尚未更新。
+        fn update_pressed(&mut self, key: u32, down: bool, is_down: impl Fn(u32) -> bool) -> bool {
+            if !down {
+                self.pressed.remove(&key);
+                return false;
+            }
+            if !self.pressed.insert(key) {
+                return true;
+            }
+            if key == VK_LMENU && self.runtime_enabled && self.recording.is_none() {
+                // 锁屏等桌面切换可能漏掉松键。只核对其他键，保留真实按住的组合键。
+                self.pressed.retain(|&vk| vk == VK_LMENU || is_down(vk));
+            }
+            false
+        }
+
         fn runtime_key(
             &mut self,
             input: &KBDLLHOOKSTRUCT,
@@ -954,16 +968,74 @@ mod platform {
         }
 
         #[test]
+        fn first_double_alt_after_missed_releases_recovers_without_opening_settings() {
+            let mut state = HookState {
+                runtime_enabled: true,
+                ..Default::default()
+            };
+            let start = Instant::now();
+            let mut key = |vk, down, ms, held: &[u32]| {
+                let repeat = state.update_pressed(vk, down, |other| {
+                    assert_ne!(other, VK_LMENU);
+                    held.contains(&other)
+                });
+                state
+                    .runtime_key(
+                        &KBDLLHOOKSTRUCT {
+                            vkCode: vk,
+                            ..Default::default()
+                        },
+                        down,
+                        repeat,
+                        start + Duration::from_millis(ms),
+                        || 42,
+                        |_, _| None,
+                    )
+                    .0
+            };
+            // 模拟 Win+L 后未收到两个松键事件，八小时后第一次双击就应生效。
+            key(VK_LWIN, true, 0, &[]);
+            key(0x4C, true, 20, &[]);
+            let later = 8 * 60 * 60 * 1000;
+            assert_eq!(key(VK_LMENU, true, later, &[]), None);
+            assert_eq!(key(VK_LMENU, false, later + 40, &[]), None);
+            assert_eq!(
+                key(VK_LMENU, true, later + 120, &[]),
+                Some(ShortcutPhase::Pressed)
+            );
+            assert_eq!(
+                key(VK_LMENU, false, later + 160, &[]),
+                Some(ShortcutPhase::Released)
+            );
+        }
+
+        #[test]
+        fn alt_recovery_preserves_held_keys_and_leaves_recording_alone() {
+            let mut state = HookState {
+                runtime_enabled: true,
+                pressed: [VK_LCONTROL, 0x4C].into_iter().collect(),
+                ..Default::default()
+            };
+            assert!(!state.update_pressed(VK_LMENU, true, |vk| vk == VK_LCONTROL));
+            assert_eq!(state.pressed, [VK_LCONTROL, VK_LMENU].into_iter().collect());
+            assert!(state.update_pressed(VK_LMENU, true, |_| panic!("auto-repeat")));
+            state.update_pressed(VK_LMENU, false, |_| panic!("release"));
+            state.recording = Some(RecordingState {
+                tracker: Default::default(),
+            });
+            assert!(!state.update_pressed(VK_LMENU, true, |_| panic!("recording")));
+            assert!(state.pressed.contains(&VK_LCONTROL));
+        }
+
+        #[test]
         fn chrome_double_alt_masks_both_releases_and_keeps_exactly_one_lookup() {
-            let mut state = HookState::default();
+            let mut state = HookState {
+                runtime_enabled: true,
+                ..Default::default()
+            };
             let now = Instant::now();
             let mut key = |vk, down, ms, chrome| {
-                let repeat = if down {
-                    !state.pressed.insert(vk)
-                } else {
-                    state.pressed.remove(&vk);
-                    false
-                };
+                let repeat = state.update_pressed(vk, down, |_| true);
                 let input = KBDLLHOOKSTRUCT {
                     vkCode: vk,
                     time: ms,
