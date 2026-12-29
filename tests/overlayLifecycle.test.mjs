@@ -556,6 +556,63 @@ test("日文片段、假名和韩文保留点词位置及原句，混排技术�
   assert.equal(lookupContext(original,selected,0), selected + "。");
 });
 
+test("大写英文单词按选中词形朗读，保留缩写、专名和标识符", async () => {
+  const { readingActions } = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+  for (const [sourceText, headword, partOfSpeech, expected] of [
+    ["MARKET", "market", "noun", "market"],
+    ["MARKET", "MARKET", undefined, "market"],
+    ["Market", "market", "noun", "market"],
+    ["Market", "Market", "noun", "market"],
+    ["CATS", "cat", "noun", "cats"],
+    ["RAN", "run", "verb", "ran"],
+    ["CPU", "CPU", "noun", "CPU"],
+    ["API", "API", undefined, "API"],
+    ["US", "US", undefined, "US"],
+    ["HTTPS", "HTTPS", undefined, "HTTPS"],
+    ["UNESCO", "UNESCO", "acronym", "UNESCO"],
+    ["PORTUGAL", "Portugal", "proper noun", "Portugal"],
+    ["Portugal", "Portugal", "proper noun", "Portugal"],
+    ["TOKEN", "token", "identifier", "TOKEN"],
+    ["ReadRay", "ReadRay", undefined, "ReadRay"],
+    ["HTTP_2", "HTTP_2", undefined, "HTTP_2"],
+  ]) {
+    const word = mapExplanationCard({queryType: "word", sourceText, headword, partOfSpeech,
+      learningTargetText: sourceText, basicMeanings: ["译义"], phrases: [], nearMeanings: [], examples: []});
+    assert.deepEqual(readingActions(word), {output: "译义", speechText: expected}, sourceText);
+    const html = renderToStaticMarkup(createElement(Content, {result: word, lookup: () => {}}));
+    assert.ok(html.includes("<h1>" + headword + "</h1>"));
+    assert.equal(html.match(/class="tool speech"/g)?.length, 1, sourceText);
+  }
+});
+
+test("固定中文目标沿用全大写词头时，按词性和例句区分短词与缩写", async () => {
+  const { readingActions } = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+  for (const [text, partOfSpeech, en, expected] of [
+    ["WORK", "verb", "", "work"],
+    ["GOOD", "形容词", "", "good"],
+    ["DOG", "noun", "I have a dog.", "dog"],
+    ["CPU", "noun", "Check the CPU.", "CPU"],
+    ["API", "noun", "Use the API for rapid lookups.", "API"],
+    ["ASCII", "缩写", "", "ASCII"],
+  ]) {
+    const word = {kind: "word", targetLanguage: "zh-Hans", sourceText: text, headword: text,
+      learningTargetText: text, partOfSpeech, basicMeanings: ["译义"], examples: en ? [{en}] : []};
+    assert.equal(readingActions(word).speechText, expected, text);
+  }
+});
+
+test("朗读大小写调整不改译文、短语和完整原句", async () => {
+  const { readingActions } = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
+  const word = {kind: "word", sourceText: "MARKET", learningTargetText: "MARKET", headword: "market",
+    basicMeanings: ["市場"], targetLanguage: "ja", phrases: [], nearMeanings: [], examples: []};
+  assert.deepEqual(readingActions(word), {output: "市場", speechText: "市場"});
+  const en = {...word, targetLanguage: "zh-Hans", sourceSentence: "The MARKET opens at dawn."};
+  const html = renderToStaticMarkup(createElement(Content, {result: en, lookup: () => {}}));
+  assert.equal(html.match(/class="tool speech"/g)?.length, 2);
+  assert.equal(readingActions({...word, kind: "phrase", targetLanguage: "zh-Hans", learningTargetText: "OPEN MARKET"}).speechText, "OPEN MARKET");
+  assert.equal(readingActions({kind: "sentence", sourceText: en.sourceSentence, translation: "市场黎明开市。"}).speechText, en.sourceSentence);
+});
+
 test("非拉丁文字的复制和朗读遵循本次翻译方向", async () => {
   const {readingActions} = await vite.ssrLoadModule("/src/components/ExplanationResultContent.tsx");
   const word = {kind:"word",sourceText:"犬",learningTargetText:"犬",basicMeanings:["狗"],targetLanguage:"zh-Hans"};

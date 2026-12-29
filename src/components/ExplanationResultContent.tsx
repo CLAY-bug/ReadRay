@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
-import { isLongText, type ExplanationResult } from "../explanationViewModel";
+import { isLongText, type ExplanationResult, type WordExplanationResult } from "../explanationViewModel";
 import Icon, { type IconName } from "./Icon";
 
 import { Copy, LookupAction, Source, SourceTools, Speak, type Lookup, type Phrase } from "./ReadingTools";
@@ -87,12 +87,27 @@ function primaryMeaning(result: Extract<ExplanationResult, {kind: "word" | "phra
   return result.kind === "word" ? result.contextMeaning || result.basicMeanings[0] : result.basicMeaning;
 }
 
+function wordSpeech({ learningTargetText: text, headword, partOfSpeech = "", examples }: WordExplanationResult) {
+  if (!/^(?:[A-Z]{2,}|[A-Z][a-z]+)$/.test(text)) return text;
+  if (/abbr|acronym|initialism|identifier|缩写|缩略|标识符/i.test(partOfSpeech)) return text;
+  const lower = text.toLowerCase();
+  // 只借用同一拼写的大小写。选中 CATS 时即使词头是 cat，也要读 cats。
+  if (headword !== text && headword.toLowerCase() === lower && /[a-z]/.test(headword)) return headword;
+  if (/proper|专名|专有/i.test(partOfSpeech)) return text;
+  if (/^[a-z]+$/.test(headword) || /[a-z]/.test(text)) return lower;
+  // 固定目标语言时词头沿用原文。短词先看词性和例句，单凭名词标签不能区分 CPU 和 DOG。
+  if (/\b(v|verb|adj|adjective|adv|adverb|pronoun|preposition|conjunction)\b|动词|形容词|副词|代词|介词|连词/i.test(partOfSpeech)) return lower;
+  if (examples.some(({ en }) => en.match(/\w+/g)?.includes(lower))) return lower;
+  return text.length >= 5 && /[AEIOU]/.test(text) ? lower : text;
+}
+
 export function readingActions(result: ExplanationResult) {
   const long = result.kind === "sentence" || result.kind === "paragraph";
   const output = long ? result.translation || result.sourceText :
     result.reverse ? result.learningTargetText : primaryMeaning(result);
   const readSource = !result.targetLanguage || result.targetLanguage.startsWith("zh-");
-  const speechText = readSource ? (long ? result.sourceText : result.learningTargetText) : output;
+  const speechText = !readSource ? output : long ? result.sourceText :
+    result.kind === "word" ? wordSpeech(result) : result.learningTargetText;
   return { output, speechText };
 }
 
@@ -187,6 +202,7 @@ export default function ExplanationResultContent({
   const word = result.kind === "word";
   const title = word ? result.headword : result.learningTargetText;
   const primary = primaryMeaning(result);
+  const original = result.sourceSentence || result.sourceText;
   const otherMeanings = word && result.basicMeanings.filter(meaning => meaning !== primary).join("；");
 
   return (
@@ -208,7 +224,8 @@ export default function ExplanationResultContent({
         )}
         {lookup && (!back || result.sourceSentence) && (
           <Section icon="lines" title="原文">
-            <Source text={result.sourceSentence || result.sourceText} lookup={lookup} spokenInFooter={speechText} />
+            <Source text={original} lookup={lookup} spokenInFooter={speechText}
+              speechText={word && original === result.learningTargetText ? wordSpeech(result) : original} />
           </Section>
         )}
         {lookup && result.sourceSentenceZh && <p className="gloss">{result.sourceSentenceZh}</p>}
