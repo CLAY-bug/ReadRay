@@ -295,16 +295,7 @@ pub(crate) fn open_site(url: windows::core::PCWSTR) -> Result<(), String> {
         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     };
 
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            url,
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
+    let result = unsafe { ShellExecuteW(None, w!("open"), url, None, None, SW_SHOWNORMAL) };
     if result.0 as isize <= 32 {
         return Err("无法打开默认浏览器。".into());
     }
@@ -340,15 +331,15 @@ pub async fn save_api_key(window: WebviewWindow, api_key: String) -> Result<(), 
         "stream": false
     });
     let response: Value = post_completion(
-        &body,
+        body,
         api_key,
         ChatCompletionRequestPolicy::new(Duration::from_secs(12), 0),
     )
     .await
     .map_err(|error| crate::deepseek_explanation::classify_explanation_error(&error))?;
-    if !response["choices"][0]["message"]["content"]
+    if response["choices"][0]["message"]["content"]
         .as_str()
-        .is_some_and(|s| !s.trim().is_empty())
+        .is_none_or(|s| s.trim().is_empty())
     {
         return Err("未收到有效回复，密钥未保存。".into());
     }

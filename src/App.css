@@ -488,7 +488,7 @@ button:enabled:active { transform: translateY(1px); }
 .launcher .tool {
   flex: 1 1 0; height: 32px; padding: 0; border-radius: 9px; color: var(--ink);
 }
-.launcher .tool:is(:hover, :focus-visible) {
+.launcher .tool:enabled:is(:hover, :focus-visible) {
   color: var(--accent); background: var(--tint);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 9%, transparent);
 }
@@ -590,10 +590,40 @@ button:enabled:active { transform: translateY(1px); }
   top: 0; left: 0; border: 3px solid var(--accent);
   box-shadow: 0 0 0 1px #05162438; will-change: transform;
 }
+.region i {
+  display: none; position: absolute; left: 50%; top: 50%; translate: -50% -50%;
+  width: 8px; height: 8px; border-radius: 2px; background: white;
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, #072832);
+  box-shadow: 0 1px 2px #091e2940;
+}
+.screen:is([data-mode="selected"], [data-mode="adjust"]) .region i { display: block; }
+.region [data-side*="n"] { top: 0; }
+.region [data-side*="s"] { top: 100%; }
+.region [data-side*="w"] { left: 0; }
+.region [data-side*="e"] { left: 100%; }
+.screen .capture-actions {
+  display: none; top: 0; left: 0; gap: 1px; padding: 0 4px 0 39px;
+  width: max-content; height: 34px; pointer-events: auto; cursor: default;
+}
+.screen[data-mode="selected"] .capture-actions { display: flex; }
+.capture-actions .fold { left: 16px; width: 18px; height: 18px; }
+.capture-actions .tool {
+  flex: none; min-height: 0; height: 27px; border-radius: 7px;
+  padding: 0 8px; gap: 6px; font-weight: 520;
+}
+.capture-divider { flex: none; width: 1px; height: 13px; margin: 0 2px 0 1px; background: var(--edge); }
+.capture-actions .capture-close { color: var(--secondary); padding: 0; width: 28px; }
+.capture-actions button:focus-visible { outline-offset: -2px; }
+.capture-actions button:disabled { color: var(--muted); }
 .screen-tip {
   top: 0; left: 0; font: 550 12px/16px var(--sans); font-variant-numeric: tabular-nums;
   color: #fff; background: #10161ef5; padding: 4px 7px; white-space: nowrap;
   border-radius: 5px; box-shadow: 0 2px 5px #11212920;
+}
+@media (forced-colors: active) {
+  .region, .region i { border-color: Highlight; }
+  .region i { background: Canvas; }
+  .capture-divider { background: CanvasText; }
 }
 .actions .primary { margin-left: auto; }
 .failure { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; }

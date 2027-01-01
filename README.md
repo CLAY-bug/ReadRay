@@ -57,7 +57,7 @@ https://github.com/user-attachments/assets/bfba23c3-25a9-4ed8-8dfd-64c798d26421
 [下载 Windows x64 版](https://github.com/CLAY-bug/ReadRay/releases/latest/download/ReadRay_x64-setup.exe)，首次打开时填入自己的 [DeepSeek API Key](https://platform.deepseek.com/api_keys)，即可在中、英、日、韩之间互译。也可以[在线试用内置示例](https://readray.pages.dev/#trial)，无需密钥。
 
 - **划词**　选中文字，双击 <kbd>左 Alt</kbd>。
-- **截图**　按 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd>，框选要翻译的区域，确认后翻译。
+- **截图**　按 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd>，拖动框选，或用滚轮切换识别范围后单击。松手后可拖动选框、拉伸边角。框外拖动或按住 <kbd>Shift</kbd> 拖动可重选。按 <kbd>Enter</kbd> 翻译，按 <kbd>Esc</kbd> 取消。
 - **输入**　没选中文字时，双击 <kbd>左 Alt</kbd>，在弹出的工具栏中输入或粘贴。
 
 <details>
@@ -69,7 +69,7 @@ https://github.com/user-attachments/assets/bfba23c3-25a9-4ed8-8dfd-64c798d26421
 
 ## 数据与隐私
 
-- 翻译时，ReadRay 会将文字和必要的上下文发送给 DeepSeek。截图默认先预览，确认后才发送框选区域。
+- 翻译时，ReadRay 会将文字和必要的上下文发送给 DeepSeek。截图默认在确认时截取并发送选区内的当前画面。开启「手动框选后直接翻译」后，首次手动拖选会在松手时发送，框选时按一次空格可临时改为先确认。
 - 朗读优先使用缓存。需要合成语音时，朗读文字会发送给 DeepSeek TTS，按字符计费。
 - 在设置中填写的密钥由 Windows 凭据管理器保存。翻译和语音缓存在内存中，退出应用后清空。
 

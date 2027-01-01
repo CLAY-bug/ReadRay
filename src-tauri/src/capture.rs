@@ -150,23 +150,86 @@ fn capture_targets(settings: Option<usize>) -> Vec<Target> {
     windows.targets
 }
 
+// 快捷键松开时才显示选框。按下时让 Chrome 开始挂载文档，不等待、不复用旧坐标。
+pub(crate) fn prepare_web_content() {
+    tauri::async_runtime::spawn_blocking(elements::prepare_web_content);
+}
+
+// UIA 面板只能在创建它们的 COM 环境内复用。零容量通道只交给正在等待的
+// 同一次截图，旧会话即使被某个应用阻塞，也不会堵住下一次截图。
+fn scan_on_worker(
+    id: u64,
+    work: impl FnOnce(&mut elements::ScanCache) + Send + 'static,
+) -> Result<(), String> {
+    use std::sync::{mpsc, Mutex};
+    type Work = Box<dyn FnOnce(&mut elements::ScanCache) + Send>;
+    static WORKER: Mutex<Option<(u64, mpsc::SyncSender<Work>)>> = Mutex::new(None);
+    let mut slot = WORKER.lock().map_err(tauri_err)?;
+    let mut work: Work = Box::new(work);
+    if let Some((_, worker)) = slot.as_ref().filter(|(owner, _)| *owner == id) {
+        match worker.try_send(work) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) => {
+                work = job
+            }
+        }
+    }
+    let (tx, rx) = mpsc::sync_channel(0);
+    *slot = Some((id, tx));
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cache = elements::ScanCache::default();
+        work(&mut cache);
+        while cache.has_pending() {
+            let Ok(next) = rx.recv_timeout(std::time::Duration::from_secs(2)) else {
+                break;
+            };
+            next(&mut cache);
+        }
+    });
+    Ok(())
+}
+
+#[derive(Default, Serialize)]
+pub struct CaptureElements {
+    areas: Vec<Area>,
+    pending: Vec<Area>,
+    // 只回传终止遍历的控件下标，避免对大量按钮的坐标进行二次序列化。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    leaves: Vec<usize>,
+}
+
 #[tauri::command]
 pub async fn capture_elements(
     window: WebviewWindow,
     id: u64,
     bounds: Area,
     point: [i32; 2],
-) -> Result<Vec<Area>, String> {
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<CaptureElements, String> {
     pinned_cards::ensure_active_overlay_window(&window)?;
     selection::anchor(id)?;
     let settings = settings_hwnd(window.app_handle());
-    let areas = tauri::async_runtime::spawn_blocking(move || {
-        elements::collect(bounds, point, settings, || selection::anchor(id).is_ok())
-    })
-    .await
-    .map_err(tauri_err)?;
+    let progress = progress.map(|callback| {
+        let channel = callback.channel_on(window.as_ref().clone());
+        move |areas: Vec<Area>| {
+            let _ = channel.send(areas);
+        }
+    });
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    scan_on_worker(id, move |cache| {
+        let result = elements::collect(
+            cache,
+            bounds,
+            point,
+            settings,
+            || selection::anchor(id).is_ok(),
+            progress,
+        );
+        let _ = tx.try_send(result);
+    })?;
+    let result = rx.recv().await.unwrap_or_default();
     selection::anchor(id)?;
-    Ok(areas)
+    Ok(result)
 }
 
 fn screens(window: &WebviewWindow) -> Result<Vec<Area>, String> {

@@ -2880,6 +2880,7 @@ name = "readray"
 version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "dotenvy",
  "futures-util",
  "reqwest 0.12.28",

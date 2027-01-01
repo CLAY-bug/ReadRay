@@ -50,15 +50,6 @@ pub struct Block {
 }
 
 impl Block {
-    fn plain(&self) -> String {
-        let mut lines = Vec::new();
-        if !self.text.is_empty() {
-            lines.push(self.text.clone());
-        }
-        lines.extend(self.rows.iter().map(|row| row.join("\t")));
-        lines.join("\n")
-    }
-
     fn valid(&self) -> bool {
         if self.kind == Kind::Table {
             let columns = self.rows.first().map_or(0, Vec::len);
@@ -77,7 +68,7 @@ impl Block {
 }
 
 fn join_lines(text: &str) -> String {
-    let mut joined = String::new();
+    let mut joined = String::with_capacity(text.len());
     for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
         let compact = |c| is_han(c) || is_kana(c);
         let cjk_break = (joined.ends_with(compact)
@@ -92,12 +83,34 @@ fn join_lines(text: &str) -> String {
     joined
 }
 
-fn plain_text(blocks: &[Block]) -> String {
-    blocks
-        .iter()
-        .map(Block::plain)
-        .collect::<Vec<_>>()
-        .join("\n\n")
+fn trim_text(text: &mut String) {
+    text.truncate(text.trim_end().len());
+    let leading = text.len() - text.trim_start().len();
+    if leading > 0 {
+        text.drain(..leading);
+    }
+}
+
+// 直接写入剪贴板文本，按行列位置插入分隔符，保留空行和空单元格。
+fn write_plain_text(blocks: &[Block], out: &mut String) {
+    out.clear();
+    for (index, block) in blocks.iter().enumerate() {
+        if index > 0 {
+            out.push_str("\n\n");
+        }
+        out.push_str(&block.text);
+        for (row_index, row) in block.rows.iter().enumerate() {
+            if row_index > 0 || !block.text.is_empty() {
+                out.push('\n');
+            }
+            for (column, cell) in row.iter().enumerate() {
+                if column > 0 {
+                    out.push('\t');
+                }
+                out.push_str(cell);
+            }
+        }
+    }
 }
 
 impl Translation {
@@ -109,7 +122,8 @@ impl Translation {
             }
             Self::Structured(blocks) => blocks,
         };
-        let plain = plain_text(&blocks);
+        let mut plain = String::new();
+        write_plain_text(&blocks, &mut plain);
         if plain.trim().is_empty() || plain.chars().count() > 12_000 {
             return None;
         }
@@ -124,14 +138,16 @@ impl Translation {
                 Kind::Paragraph | Kind::List | Kind::Menu | Kind::Table | Kind::Diagram
             )
         });
-        let mut main = Vec::new();
+        let mut main = Vec::with_capacity(blocks.len());
         let mut extras: Vec<Block> = Vec::new();
         let mut title = None;
         let mut before_body = true;
         for mut block in blocks {
             match block.kind {
-                Kind::Title | Kind::Heading | Kind::Meta => block.text = join_lines(&block.text),
-                Kind::Paragraph => {
+                Kind::Title | Kind::Heading | Kind::Meta if block.text.contains('\n') => {
+                    block.text = join_lines(&block.text);
+                }
+                Kind::Paragraph if block.text.contains('\n') => {
                     block.text = block
                         .text
                         .replace("\r\n", "\n")
@@ -143,10 +159,17 @@ impl Translation {
                 }
                 Kind::Table => {
                     for cell in block.rows.iter_mut().flatten() {
-                        *cell = join_lines(cell).replace('\t', " ");
+                        if cell.contains('\n') {
+                            *cell = join_lines(cell);
+                        } else {
+                            trim_text(cell);
+                        }
+                        if cell.contains('\t') {
+                            *cell = cell.replace('\t', " ");
+                        }
                     }
                 }
-                _ => block.text = block.text.trim().to_owned(),
+                _ => trim_text(&mut block.text),
             }
             if matches!(block.kind, Kind::Figure | Kind::Aside) {
                 if has_body {
@@ -190,12 +213,12 @@ impl Translation {
             main[..lead].sort_by_key(|b| b.kind != Kind::Meta);
         }
         main.extend(extras);
-        let text = plain_text(&main);
+        write_plain_text(&main, &mut plain);
         if main.iter().all(|b| b.kind == Kind::Paragraph)
             || (main.len() == 1 && matches!(main[0].kind, Kind::Meta | Kind::Title | Kind::Heading))
         {
             main.clear();
         }
-        Some((text, main))
+        Some((plain, main))
     }
 }

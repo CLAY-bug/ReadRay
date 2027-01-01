@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { lookupContext, tokens, wholeWords } from "../reading";
 import Icon from "./Icon";
 import { playSpeech, type SpeechStatus } from "../speech";
@@ -90,6 +90,24 @@ function textOffset(el: HTMLElement, node: Node, offset: number) {
   return before.toString().length;
 }
 
+// 查词、选中短语或固定卡片时复用原文节点。事件交给段落处理，
+// 让每次操作都能使用当前卡片的 lookup，避免为每个词保存一组回调。
+const SourceWords = memo(function SourceWords({ text, words }: {
+  text: string; words: ReturnType<typeof tokens>;
+}) {
+  let end = 0;
+  const spans = words.map(({text: term, index}, i) => {
+    const gap = text.slice(end, index);
+    end = index + term.length;
+    return <Fragment key={index}>
+      {gap}
+      {/\p{L}/u.test(term) ? <span role="button" tabIndex={0} data-word={i}>{term}</span>
+        : <span data-word={i}>{term}</span>}
+    </Fragment>;
+  });
+  return <>{spans}{text.slice(end)}</>;
+});
+
 export function Source({ text, lookup, spokenInFooter, speechText, onPhrase }: {
   text: string; lookup?: Lookup; spokenInFooter?: string; speechText?: string; onPhrase?: (phrase?: Phrase) => void;
 }) {
@@ -173,8 +191,10 @@ export function Source({ text, lookup, spokenInFooter, speechText, onPhrase }: {
     };
   }, [update, text, words]);
   if (!lookup) return <p className="source" lang={lang}>{text}</p>;
-  function drill(term: string, index: number) {
-    if (index >= 0) lookup?.(term, lookupContext(text, term, index));
+  function drill(target: EventTarget) {
+    if (!(target instanceof HTMLElement) || target.getAttribute("role") !== "button") return;
+    const word = words[Number(target.dataset.word)];
+    if (word) lookup?.(word.text, lookupContext(text, word.text, word.index));
   }
   return <div className="drill">
     <p className="source" lang={lang} ref={source} onMouseDown={e => {
@@ -185,18 +205,15 @@ export function Source({ text, lookup, spokenInFooter, speechText, onPhrase }: {
       e.preventDefault();
       window.getSelection()?.removeAllRanges();
     }} onMouseUp={() => { if (!drag.current) update(selected()); }}
-      onKeyUp={() => update(selected())}>
-      {words.map(({text: term, index},i) =>
-        <Fragment key={index}>
-          {text.slice(i ? words[i-1].index + words[i-1].text.length : 0, index)}
-          {/\p{L}/u.test(term) ? <span role="button" tabIndex={0} data-word={i}
-            onKeyDown={e => {
-              if (!e.repeat && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); drill(term, index); }
-            }}
-            onClick={() => { if (window.getSelection()?.isCollapsed) drill(term,index); }}>{term}</span>
-            : <span data-word={i}>{term}</span>}
-        </Fragment>)}
-      {text.slice(words.length ? words[words.length-1].index + words[words.length-1].text.length : 0)}
+      onKeyUp={() => update(selected())}
+      onKeyDown={e => {
+        if (!e.repeat && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          drill(e.target);
+        }
+      }}
+      onClick={e => { if (window.getSelection()?.isCollapsed) drill(e.target); }}>
+      <SourceWords text={text} words={words} />
     </p>
     {!onPhrase && <div className="source-actions">
       <LookupAction phrase={phrase} text={text} lookup={lookup} />

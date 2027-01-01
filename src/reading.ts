@@ -14,7 +14,8 @@ export type Reading = {
   targetLanguage?: ResolvedLanguage;
 };
 
-// Only a fresh drag may skip preview, after the user has explicitly opted in.
+// 只有用户确认，或已明确开启直译的首次手动拖选，才能发送图片。
+export type CaptureIntent = "confirmed" | "direct";
 const directKey = "readray.desktop.directCapture";
 export function directCaptureEnabled() {
   try { return window.localStorage.getItem(directKey) === "true"; }
@@ -23,8 +24,8 @@ export function directCaptureEnabled() {
 export function saveDirectCapture(enabled: boolean) {
   window.localStorage.setItem(directKey, String(enabled));
 }
-export function shouldTranslateCapture(direct: boolean) {
-  return direct && directCaptureEnabled();
+export function shouldTranslateCapture(intent: CaptureIntent) {
+  return intent === "confirmed" || (intent === "direct" && directCaptureEnabled());
 }
 
 export function imageSentence(reading: Reading): SentenceExplanationResult {
@@ -97,18 +98,21 @@ export async function readPaste() {
   throw "剪贴板里没有文字或图片。";
 }
 
+// 每个 WebView 按需复用中日文分词器，纯英文和韩文只需要下面的正则。
+const segmenters: Partial<Record<"ja" | "zh", Intl.Segmenter>> = {};
+
 // Preserve technical names such as C++, C#, HTTP/2, foo_bar, .NET and round-trip.
 export function tokens(text: string) {
   const pattern = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々]+|[\p{Script=Hangul}]+|\.?[\p{Script=Latin}\p{M}0-9_]+(?:[./'’_-][\p{Script=Latin}\p{M}0-9_]+)*(?:\+\+|#)?/gu;
   const words: { text: string; index: number }[] = [];
-  const Segmenter = (Intl as typeof Intl & {Segmenter?: new (lang: string, opts: {granularity: string}) =>
-    {segment: (text: string) => Iterable<{segment: string; index: number; isWordLike: boolean}>}}).Segmenter;
-  const language = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? "ja" : "zh";
-  const segmenter = Segmenter && new Segmenter(language, { granularity: "word" });
+  const Segmenter = Intl.Segmenter;
+  let language: "ja" | "zh" | undefined;
   for (const match of text.matchAll(pattern)) {
     const index = match.index!;
     const token = match[0];
-    if (segmenter && /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々]/u.test(token)) {
+    if (Segmenter && /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々]/u.test(token)) {
+      language ??= /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) ? "ja" : "zh";
+      const segmenter = segmenters[language] ??= new Segmenter(language, { granularity: "word" });
       for (const part of segmenter.segment(token)) {
         if (part.isWordLike) words.push({text: part.segment, index: index + part.index});
       }
@@ -117,15 +121,29 @@ export function tokens(text: string) {
   return words;
 }
 
+// 词按位置排列且不重叠。拖动时只定位两个端点，不逐词扫描整段。
+function firstStartingAtOrAfter(words: ReturnType<typeof tokens>, offset: number) {
+  let lo = 0, hi = words.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (words[mid].index < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 // DOM Range 和分词位置均使用 UTF-16 偏移。保留词之间原有的空格、换行和标点。
 export function wholeWords(words: ReturnType<typeof tokens>, from: number, to: number) {
   const lo = Math.min(from, to);
   const hi = Math.max(from, to);
   if (lo === hi) return;
-  const first = words.findIndex(w => w.index + w.text.length > lo);
-  if (first < 0 || words[first].index >= hi) return;
-  let last = first;
-  while (last + 1 < words.length && words[last + 1].index < hi) last++;
+  let first = firstStartingAtOrAfter(words, lo);
+  if (first > 0) {
+    const previous = words[first - 1];
+    if (previous.index + previous.text.length > lo) first--;
+  }
+  if (first === words.length || words[first].index >= hi) return;
+  const last = firstStartingAtOrAfter(words, hi) - 1;
   return { first, last, start: words[first].index, end: words[last].index + words[last].text.length };
 }
 

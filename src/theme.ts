@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 
 export const themes = [
   { id: "readray", name: "青岚" },
@@ -60,8 +60,9 @@ export function useMotion() {
     window.addEventListener("storage",sync);
     return () => window.removeEventListener("storage",sync);
   }, []);
-  return [reduce, (next: boolean) => {
+  const saveMotion = useCallback((next: boolean) => {
     window.localStorage.setItem(motionKey,String(next));
     setReduce(next);
-  }] as const;
+  }, []);
+  return [reduce, saveMotion] as const;
 }
