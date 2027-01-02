@@ -1,4 +1,5 @@
 use crate::{DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_MODEL};
+use bytes::Bytes;
 use reqwest::Response;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -77,25 +78,24 @@ pub(crate) fn configured_model() -> String {
 }
 
 pub(crate) async fn post_completion<T: DeserializeOwned>(
-    body: &Value,
+    body: Value,
     api_key: &str,
     policy: ChatCompletionRequestPolicy,
 ) -> Result<T, String> {
-    let value = send_chat_completion_value_with_policy(body, api_key, policy)
-        .await
-        .map_err(|error| error.product_message("DeepSeek"))?;
-    serde_json::from_value(value).map_err(|_| "DeepSeek 模型输出错误：响应结构无效。".into())
-}
-
-async fn send_chat_completion_value_with_policy(
-    request_body: &Value,
-    api_key: &str,
-    policy: ChatCompletionRequestPolicy,
-) -> Result<Value, ChatCompletionRequestError> {
-    run_with_request_policy(policy, |remaining_timeout| {
-        send_chat_completion_value_once(request_body, api_key, remaining_timeout)
+    // 等待响应时释放原始 JSON。只有允许重试的文本请求才保留已编码的请求体。
+    let mut payload = Bytes::from(serde_json::to_vec(&body).map_err(|_| "无法编码翻译请求。")?);
+    drop(body);
+    let value = run_with_request_policy(policy, |remaining_timeout| {
+        let bytes = if policy.max_transient_retries == 0 {
+            std::mem::take(&mut payload)
+        } else {
+            payload.clone()
+        };
+        send_chat_completion_value_once(bytes, api_key, remaining_timeout)
     })
     .await
+    .map_err(|error| error.product_message("DeepSeek"))?;
+    serde_json::from_value(value).map_err(|_| "DeepSeek 模型输出错误：响应结构无效。".into())
 }
 
 async fn run_with_request_policy<T, Operation, OperationFuture>(
@@ -127,7 +127,7 @@ where
 }
 
 async fn send_chat_completion_value_once(
-    request_body: &Value,
+    request_body: Bytes,
     api_key: &str,
     timeout: Duration,
 ) -> Result<Value, ChatCompletionRequestError> {
@@ -136,7 +136,8 @@ async fn send_chat_completion_value_once(
     let response = client
         .post(format!("{DEEPSEEK_BASE_URL}/chat/completions"))
         .bearer_auth(api_key)
-        .json(request_body)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(request_body)
         .timeout(timeout)
         .send()
         .await

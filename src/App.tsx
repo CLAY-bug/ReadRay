@@ -15,7 +15,7 @@ import { useAppIcon } from "./appIcon";
 import { languages, readTargetLanguage, useTargetLanguage, type ResolvedLanguage } from "./language";
 import { useOverlay } from "./useOverlay";
 import { reduceMotion, snapshotWaiting } from "./cardMotion";
-import { shouldTranslateCapture, fromFile, fromScreen, imageSentence, readPaste, type Area, type Picture, type Reading } from "./reading";
+import { shouldTranslateCapture, fromFile, fromScreen, imageSentence, readPaste, type Area, type CaptureIntent, type Picture, type Reading } from "./reading";
 import { Requests, Tickets, needsSettings, retryLabel, waitLabel, type Job, type Ticket } from "./interaction";
 
 type Answer = { stage: "result"; result: ExplanationResult; imageResult?: boolean; expanded: boolean; openBlocks?: number[]; scroll?: number };
@@ -171,7 +171,7 @@ export default function Translation() {
     } finally { requests.finish(n); }
   }, [requests]);
 
-  const grab = useCallback(async (desktop: Area, points: number[], sendDirectly: boolean) => {
+  const grab = useCallback(async (desktop: Area, points: number[], intent: CaptureIntent) => {
     const n = requests.next();
     setMoveRevision(0);
     setNotice("");
@@ -179,7 +179,7 @@ export default function Translation() {
       const buffer = await invoke<ArrayBuffer>("grab_region",{id:current.current,desktop,points});
       if (!requests.current(n)) return;
       const picture = fromScreen(buffer);
-      if (shouldTranslateCapture(sendDirectly)) {
+      if (shouldTranslateCapture(intent)) {
         void run({kind:"image", picture});
       } else {
         setView({stage:"photo", picture});
@@ -315,7 +315,7 @@ export default function Translation() {
   }, [result, reading]);
 
   if (!view) return null;
-  if (view.stage === "capture") return <Capture key={id} id={id} finish={grab} cancel={close}
+  if (view.stage === "capture") return <Capture key={id} id={id} finish={grab} cancel={close} language={language}
     fail={message => setView({stage:"error",message})} />;
   const shoot = () => {
     requests.next();

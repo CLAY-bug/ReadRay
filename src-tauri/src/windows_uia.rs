@@ -1,4 +1,5 @@
 use crate::explanation::{classify_query_type, is_context_sensitive_word, lookup_text, QueryType};
+use std::borrow::Cow;
 use std::ffi::c_void;
 use std::thread;
 use std::time::Duration;
@@ -374,7 +375,7 @@ unsafe fn try_capture_selection(
         return Ok(false);
     }
 
-    let mut selected_parts = Vec::new();
+    let mut selected = String::new();
     let mut rectangles = Vec::new();
     let mut context_text = None;
     let mut minimal_context = None;
@@ -391,15 +392,18 @@ unsafe fn try_capture_selection(
                 }
             }
             rectangles.extend(text_rectangles(&range, &raw, selected_text));
-            selected_parts.push(selected_text.to_owned());
+            if !selected.is_empty() {
+                selected.push('\n');
+            }
+            selected.push_str(selected_text);
         }
     }
 
-    if selected_parts.is_empty() {
+    if selected.is_empty() {
         return Ok(false);
     }
 
-    capture.selected_text = Some(selected_parts.join("\n"));
+    capture.selected_text = Some(selected);
     capture.context_text = context_text;
     capture.minimal_context = minimal_context;
     capture.anchor_rect = union_rectangles(&rectangles);
@@ -413,6 +417,7 @@ fn text_from_range(range: &IUIAutomationTextRange, max_chars: i32) -> Result<Str
         .map_err(|error| format!("读取 UIA 文本失败：{error}"))
 }
 
+#[derive(Default)]
 struct CapturedContext {
     context_text: Option<String>,
     minimal_context: Option<String>,
@@ -424,8 +429,13 @@ fn context_from_range(
     has_single_selection: bool,
 ) -> Result<CapturedContext, String> {
     let query = clean_model_context(selected);
-    let use_document_context = matches!(classify_query_type(&query), Ok(QueryType::Word))
-        && is_context_sensitive_word(&query);
+    // 单个完整段落不会使用上下文，省去跨进程克隆、扩展和读取三个 UIA 范围。
+    // 多选时这里只看到了其中一段，仍沿用原有的上下文提取流程。
+    let use_document_context = match classify_query_type(&query) {
+        Ok(QueryType::Paragraph) if has_single_selection => return Ok(CapturedContext::default()),
+        Ok(QueryType::Word) => is_context_sensitive_word(&query),
+        _ => false,
+    };
     let context_range =
         unsafe { range.Clone() }.map_err(|error| format!("复制 UIA 选区失败：{error}"))?;
     if use_document_context {
@@ -439,10 +449,7 @@ fn context_from_range(
     }
     let context = text_from_range(&context_range, MAX_CONTEXT_TEXT_CHARS)?;
     if context.is_empty() {
-        return Ok(CapturedContext {
-            context_text: None,
-            minimal_context: None,
-        });
+        return Ok(CapturedContext::default());
     }
 
     let before = prefix_text_from_ranges(&context_range, range).ok();
@@ -507,23 +514,21 @@ fn derive_minimal_context(
     suffix_text: &str,
     has_single_selection: bool,
 ) -> Option<String> {
-    let paragraph = clean_model_context(paragraph_text);
-    if paragraph.is_empty() {
-        return None;
-    }
-
     // Windows 双击选词经常把词尾空格一起选中。查询时去掉两端空白，
     // 拼回原句时要保留它们，否则相邻的两个词会合并成一个查词目标。
     let selection = normalize_model_context_fragment(selected_text);
     let selected = selection.trim();
-    let prefix = normalize_model_context_fragment(prefix_text);
-    let suffix = normalize_model_context_fragment(suffix_text);
-    let exact_position = has_single_selection
-        && !selected.is_empty()
-        && clean_model_context(&format!("{prefix_text}{selected_text}{suffix_text}")) == paragraph;
+    let paragraph = clean_model_context(paragraph_text);
+    if paragraph.is_empty() {
+        return None;
+    }
     let Ok(query_type) = classify_query_type(selected) else {
         return Some(paragraph);
     };
+    let exact_position = has_single_selection
+        && !selected.is_empty()
+        && clean_model_context(&format!("{prefix_text}{selected_text}{suffix_text}")) == paragraph;
+    let prefix = normalize_model_context_fragment(prefix_text);
 
     match query_type {
         QueryType::Paragraph => None,
@@ -535,6 +540,7 @@ fn derive_minimal_context(
             }
         }
         QueryType::Word | QueryType::Phrase => {
+            let suffix = normalize_model_context_fragment(suffix_text);
             if query_type == QueryType::Word && is_context_sensitive_word(selected) {
                 return Some(bounded_context_window(
                     &paragraph,
@@ -547,20 +553,20 @@ fn derive_minimal_context(
             if !exact_position {
                 return Some(paragraph);
             }
-            let Ok(sentence_start) = last_reliable_sentence_boundary(&prefix) else {
+            let Ok(boundaries) = reliable_sentence_boundaries(&prefix) else {
                 return Some(paragraph);
             };
-            let prefix_part = &prefix[sentence_start.unwrap_or(0)..];
+            let prefix_part = &prefix[boundaries.last.unwrap_or(0)..];
             // 若选区已经包含句末标点，不再向右取下一句。词内的点（如 node.js）不算句末。
             let lookup = lookup_text(selected);
             let (_, trailing) = selected.split_once(lookup).unwrap_or_default();
             let suffix_part = if trailing.contains(['。', '！', '？', '.', '!', '?']) {
                 ""
             } else {
-                let Ok(end) = first_reliable_sentence_boundary(&suffix) else {
+                let Ok(boundaries) = reliable_sentence_boundaries(&suffix) else {
                     return Some(paragraph);
                 };
-                &suffix[..end.unwrap_or(suffix.len())]
+                &suffix[..boundaries.first.unwrap_or(suffix.len())]
             };
             let sentence = clean_model_context(&format!("{prefix_part}{selection}{suffix_part}"));
             if sentence.contains(selected) {
@@ -591,16 +597,15 @@ fn bounded_context_window(
         Some(clean_model_context(&format!("{prefix}{selected}{suffix}")))
     };
     let source = reconstructed.as_deref().unwrap_or(paragraph);
-    if source.chars().count() <= max_chars {
+    let total_chars = source.chars().count();
+    if total_chars <= max_chars {
         return source.to_string();
     }
 
-    let prefix = normalize_model_context_fragment(prefix);
     let prefix_without_leading_whitespace = prefix.trim_start();
-    let total_chars = source.chars().count();
     let selection_start = (!prefix_without_leading_whitespace.is_empty()
         && source.starts_with(prefix_without_leading_whitespace))
-    .then_some(prefix_without_leading_whitespace.chars().count())
+    .then(|| prefix_without_leading_whitespace.chars().count())
     .or_else(|| {
         source
             .find(selected)
@@ -649,12 +654,15 @@ fn clean_model_context(text: &str) -> String {
     normalize_model_context_fragment(text).trim().to_string()
 }
 
-fn normalize_model_context_fragment(text: &str) -> String {
+fn normalize_model_context_fragment(text: &str) -> Cow<'_, str> {
+    // 常见的单行原文可以直接借用，纯空白行按下方的规则折叠为空行。
+    if !text.contains(['\r', '\n', '\u{200b}', '\u{fffc}']) {
+        return Cow::Borrowed(if text.trim().is_empty() { "" } else { text });
+    }
     let normalized = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
-        .replace('\u{200b}', "")
-        .replace('\u{fffc}', "");
+        .replace(['\u{200b}', '\u{fffc}'], "");
     let mut lines = Vec::new();
     let mut previous_was_blank = false;
     for line in normalized.split('\n') {
@@ -668,7 +676,7 @@ fn normalize_model_context_fragment(text: &str) -> String {
         }
         previous_was_blank = is_blank;
     }
-    lines.join("\n")
+    Cow::Owned(lines.join("\n"))
 }
 
 fn reliable_previous_sentence(prefix: &str) -> Option<String> {
@@ -677,61 +685,45 @@ fn reliable_previous_sentence(prefix: &str) -> Option<String> {
         return None;
     }
     let boundaries = reliable_sentence_boundaries(prefix).ok()?;
-    let last = *boundaries.last()?;
+    let last = boundaries.last?;
     if last != prefix.len() {
         return None;
     }
-    let start = if boundaries.len() >= 2 {
-        boundaries[boundaries.len() - 2]
-    } else {
-        0
-    };
+    let start = boundaries.previous.unwrap_or(0);
     let sentence = clean_model_context(&prefix[start..last]);
     (!sentence.is_empty()).then_some(sentence)
 }
 
-fn last_reliable_sentence_boundary(text: &str) -> Result<Option<usize>, ()> {
-    Ok(reliable_sentence_boundaries(text)?.last().copied())
+#[derive(Default)]
+struct SentenceBoundaries {
+    first: Option<usize>,
+    previous: Option<usize>,
+    last: Option<usize>,
 }
 
-fn first_reliable_sentence_boundary(text: &str) -> Result<Option<usize>, ()> {
-    Ok(reliable_sentence_boundaries(text)?.first().copied())
-}
-
-fn reliable_sentence_boundaries(text: &str) -> Result<Vec<usize>, ()> {
-    let mut boundaries = Vec::new();
-    let characters: Vec<(usize, char)> = text.char_indices().collect();
-    let mut index = 0;
-    while index < characters.len() {
-        let (byte_index, character) = characters[index];
-        let mut boundary_end = byte_index + character.len_utf8();
+// 即使只用第一个边界，也必须检查后续的点号。存在歧义时保留整段。
+fn reliable_sentence_boundaries(text: &str) -> Result<SentenceBoundaries, ()> {
+    let mut boundaries = SentenceBoundaries::default();
+    let mut characters = text.char_indices().peekable();
+    while let Some((byte_index, character)) = characters.next() {
         match character {
             '。' | '！' | '？' | '!' | '?' | '\n' => {}
-            '.' => {
-                if !ascii_period_is_reliable(text, byte_index) {
-                    return Err(());
-                }
-            }
-            _ => {
-                index += 1;
-                continue;
-            }
+            '.' if !ascii_period_is_reliable(text, byte_index) => return Err(()),
+            '.' => {}
+            _ => continue,
         }
 
-        let mut next = index + 1;
-        while let Some((closing_index, closing)) = characters.get(next).copied() {
-            if matches!(
-                closing,
+        let mut end = byte_index + character.len_utf8();
+        while let Some((index, closing)) = characters.next_if(|&(_, c)| {
+            matches!(
+                c,
                 '"' | '\'' | '”' | '’' | ')' | ']' | '}' | '》' | '」' | '』'
-            ) {
-                boundary_end = closing_index + closing.len_utf8();
-                next += 1;
-            } else {
-                break;
-            }
+            )
+        }) {
+            end = index + closing.len_utf8();
         }
-        boundaries.push(boundary_end);
-        index = next;
+        boundaries.first.get_or_insert(end);
+        boundaries.previous = boundaries.last.replace(end);
     }
     Ok(boundaries)
 }
@@ -751,12 +743,13 @@ fn ascii_period_is_reliable(text: &str, byte_index: usize) -> bool {
     }) {
         return false;
     }
-    let token: String = before
-        .chars()
+    let letters = before
+        .bytes()
         .rev()
-        .take_while(|value| value.is_ascii_alphabetic())
-        .collect();
-    !(1..=3).contains(&token.len())
+        .take(4)
+        .take_while(u8::is_ascii_alphabetic)
+        .count();
+    !(1..=3).contains(&letters)
 }
 
 fn ignore_boundary(c: char) -> bool {
@@ -956,7 +949,7 @@ fn union_rectangles(rectangles: &[ScreenRect]) -> Option<ScreenRect> {
 mod tests {
     use super::{
         clean_model_context, derive_minimal_context, normalize_text, reliable_previous_sentence,
-        retain_text_rows, union_rectangles, ScreenRect,
+        reliable_sentence_boundaries, retain_text_rows, union_rectangles, ScreenRect,
     };
 
     use super::{retry_selection, WindowsUiaCapture};
@@ -1260,6 +1253,22 @@ mod tests {
             derive_minimal_context(paragraph, paragraph, "", "", false),
             None
         );
+    }
+
+    #[test]
+    fn sentence_boundaries_include_closers_and_reject_later_ambiguity() {
+        let text = "第一句！「第二句？」Last sentence.";
+        let boundaries = reliable_sentence_boundaries(text).unwrap();
+        assert_eq!(boundaries.first, Some("第一句！".len()));
+        assert_eq!(boundaries.previous, Some("第一句！「第二句？」".len()));
+        assert_eq!(boundaries.last, Some(text.len()));
+        assert_eq!(
+            reliable_previous_sentence(text).as_deref(),
+            Some("Last sentence.")
+        );
+        for suffix in ["！more at 1.25", "。Mr. Smith", "？node.js"] {
+            assert!(reliable_sentence_boundaries(suffix).is_err());
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Icon from "./Icon";
@@ -9,8 +9,11 @@ import Onboarding from "./Onboarding";
 import SettingsPreview from "./SettingsPreview";
 import Tooltip from "./Tooltip";
 import { directCaptureEnabled, saveDirectCapture } from "../reading";
-import { languages, useTargetLanguage, type TargetLanguage } from "../language";
+import { useTargetLanguage } from "../language";
+import { Shortcut, TargetLanguageSetting } from "./SettingsControls";
 import "./settings.css";
+
+export { Shortcut };
 
 type Binding =
   | { kind: "modifierDoubleTap"; version: 2; modifier: "Alt"; side: "left" }
@@ -25,18 +28,6 @@ type Settings = {
 };
 type Recording = { binding: Binding | null; error: string | null };
 type Action = "set_shortcut" | "save_api_key" | "clear_api_key";
-
-const targetLanguageNames = { ...languages, en: "English", ja: "日本語", ko: "한국어" };
-
-function keycap(label: string, columns = label.length) {
-  return <kbd key={label} style={{ "--key-columns": columns } as CSSProperties}>{label}</kbd>;
-}
-
-export function Shortcut({ binding }: { binding: Binding }) {
-  // “左”占两个半角字符的位置。
-  if (binding.kind === "modifierDoubleTap") return <>双击 {keycap("左 Alt", 6)}</>;
-  return <>{binding.accelerator.split("+").map(key => keycap(key === "Super" ? "Win" : key))}</>;
-}
 
 function TitleBar({ onboarding = false }: { onboarding?: boolean }) {
   return (
@@ -104,10 +95,14 @@ export default function SettingsPage() {
     setSettings(await invoke<Settings>("get_settings"));
   }, []);
 
-  function resetFeedback() {
+  const resetFeedback = useCallback(() => {
     setError("");
     setStatus("");
-  }
+  }, []);
+
+  const toggleMotion = useCallback(() => {
+    try { setMotion(!motion); } catch { setError("无法保存动画设置。"); }
+  }, [motion, setMotion]);
 
   const change = useCallback(async (command: Action, args: Record<string, unknown>, message: string) => {
     setBusy(command);
@@ -202,33 +197,11 @@ export default function SettingsPage() {
         <div className="settings-content" data-setup={settings?.keySource === "none" || undefined}>
           <AppearancePicker disabled={recording} resetFeedback={resetFeedback} setError={setError} />
 
-          <section className="setting">
-            <div className="setting-row">
-              <span className="tile service"><Icon name="translate" size={19} /></span>
-              <div className="service-name">
-                <h2><label htmlFor="target-language">目标语言</label></h2>
-                <p id="language-help">{language === "auto"
-                  ? "英、日、韩译为简体中文，中文译为英语"
-                  : "划词、截图、输入和卡内查词统一生效"}</p>
-              </div>
-              <div className="language-select">
-                <select id="target-language" aria-describedby="language-help" lang={target} value={language} disabled={recording}
-                  onChange={event => {
-                    resetFeedback();
-                    try { saveLanguage(event.currentTarget.value as TargetLanguage); }
-                    catch { setError("无法保存目标语言，请检查应用的本地存储。"); }
-                  }}>
-                  {Object.entries(targetLanguageNames).map(([code, label]) => (
-                    <option key={code} lang={code === "auto" ? "zh-Hans" : code}
-                      data-code={code === "auto" ? undefined : code.slice(0, 2).toUpperCase()} value={code}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                <Icon name="down" size={14} />
-              </div>
-            </div>
-          </section>
+          <TargetLanguageSetting language={language} disabled={recording} onChange={next => {
+            resetFeedback();
+            try { saveLanguage(next); }
+            catch { setError("无法保存目标语言，请检查应用的本地存储。"); }
+          }} />
 
           <section className="setting">
             {[false, true].map(shot => {
@@ -349,9 +322,7 @@ export default function SettingsPage() {
             </dl>
           </details>
         </div>
-        <SettingsPreview target={target} motion={motion} toggleMotion={() => {
-          try { setMotion(!motion); } catch { setError("无法保存动画设置。"); }
-        }} />
+        <SettingsPreview target={target} motion={motion} toggleMotion={toggleMotion} />
       </div>
       <footer>
         <About disabled={disabled} />

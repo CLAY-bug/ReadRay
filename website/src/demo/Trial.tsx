@@ -1,28 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { languages, type TargetLanguage } from "../../../src/language";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { TargetLanguage } from "../../../src/language";
 import Icon from "../../../src/components/Icon";
-import AppearancePicker, { type Appearance } from "./Appearance";
-import SettingsPreview from "./Preview";
+import AppearanceOptions, { type Appearance } from "../../../src/components/AppearanceOptions";
+import { Shortcut, TargetLanguageSetting } from "../../../src/components/SettingsControls";
+import SettingsPreview from "../../../src/components/SettingsPreview";
+import { appIcons, type AppIcon } from "./icons";
 import { silence } from "./speech";
+
 type Binding = { kind: "modifierDoubleTap"; accelerator?: never } | { kind: "chord"; accelerator: string };
-type Props = Appearance & { motion: boolean; setMotion: (v: boolean) => void };
-const targetLanguageNames = { ...languages, en: "English", ja: "日本語", ko: "한국어" };
-
-function keycap(label: string, columns = label.length) {
-  return (
-    <kbd key={label} style={{ "--key-columns": columns } as CSSProperties}>
-      {label}
-    </kbd>
-  );
-}
-
-export function Shortcut({ binding }: { binding: Binding }) {
-  // “左”占两个半角字符的位置。
-  if (binding.kind === "modifierDoubleTap") return <>双击 {keycap("左 Alt", 6)}</>;
-  return <>{binding.accelerator.split("+").map((key) => keycap(key === "Super" ? "Win" : key))}</>;
-}
+type Props = Appearance<AppIcon> & { motion: boolean; setMotion: (v: boolean) => void };
 
 export function Trial({ motion, setMotion, ...appearance }: Props) {
+  const toggleMotion = useCallback(() => setMotion(!motion), [motion, setMotion]);
   const [language, saveLanguage] = useState<TargetLanguage>("auto"),
     target = language === "auto" ? "zh-Hans" : language;
   const [direct, setDirect] = useState(false);
@@ -140,50 +129,20 @@ export function Trial({ motion, setMotion, ...appearance }: Props) {
       </header>
       <div className="settings-body">
         <div className="settings-content">
-          <AppearancePicker {...appearance} disabled={recording} resetFeedback={resetFeedback} />{" "}
+          <AppearanceOptions
+            {...appearance}
+            disabled={recording}
+            icons={appIcons}
+            deferIcons
+            setTheme={(theme) => { resetFeedback(); appearance.setTheme(theme); }}
+            setIcon={(icon) => { resetFeedback(); appearance.setIcon(icon); }}
+          />{" "}
           <div className="options">
-            <section className="setting">
-              <div className="setting-row">
-                <span className="tile service">
-                  <Icon name="translate" size={19} />
-                </span>
-                <div className="service-name">
-                  <h2>
-                    <label htmlFor="target-language">目标语言</label>
-                  </h2>
-                  <p id="language-help">
-                    {language === "auto"
-                      ? "英、日、韩译为简体中文，中文译为英语"
-                      : "划词、截图、输入和卡内查词统一生效"}
-                  </p>
-                </div>
-                <div className="language-select">
-                  <select
-                    id="target-language"
-                    aria-describedby="language-help"
-                    lang={target}
-                    value={language}
-                    disabled={recording}
-                    onChange={(event) => {
-                      resetFeedback();
-                      saveLanguage(event.currentTarget.value as TargetLanguage);
-                    }}
-                  >
-                    {Object.entries(targetLanguageNames).map(([code, label]) => (
-                      <option
-                        key={code}
-                        lang={code === "auto" ? "zh-Hans" : code}
-                        data-code={code === "auto" ? undefined : code.slice(0, 2).toUpperCase()}
-                        value={code}
-                      >
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                  <Icon name="down" size={14} />
-                </div>
-              </div>
-            </section>
+            <TargetLanguageSetting
+              language={language}
+              disabled={recording}
+              onChange={(next) => { resetFeedback(); saveLanguage(next); }}
+            />
 
             <section className="setting">
               {[false, true].map((shot) => {
@@ -218,7 +177,7 @@ export function Trial({ motion, setMotion, ...appearance }: Props) {
                           </>
                         ) : (
                           <>
-                            {<Shortcut binding={shot ? settings.captureBinding : settings.binding} />}
+                            <Shortcut binding={shot ? settings.captureBinding : settings.binding} />
                             <Icon name="edit" size={14} />
                           </>
                         )}
@@ -299,7 +258,7 @@ export function Trial({ motion, setMotion, ...appearance }: Props) {
             </details>
           </div>
         </div>
-        <SettingsPreview target={target} motion={motion} toggleMotion={() => setMotion(!motion)} />
+        <SettingsPreview initialKind="sentence" target={target} motion={motion} toggleMotion={toggleMotion} />
       </div>
       <footer>
         <Icon name="shield" size={15} />

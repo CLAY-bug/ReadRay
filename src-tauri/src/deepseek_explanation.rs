@@ -37,7 +37,7 @@ pub(crate) async fn translate(
 ) -> Result<ExplanationCard, String> {
     let body = build_request_body(input, input.context_text.as_deref())?;
     let response = post_completion(
-        &body,
+        body,
         api_key,
         ChatCompletionRequestPolicy::new(
             EXPLANATION_CARD_TOTAL_TIMEOUT,
@@ -314,13 +314,11 @@ pub(crate) fn parse_explanation_card_content(
     if let Err(errors) = validate_explanation_card(input, &card) {
         let source_sentence_only =
             !errors.is_empty() && errors.iter().all(|error| error.contains("sourceSentence"));
-        if source_sentence_only {
-            let mut repaired = card.clone();
-            if clear_source_sentence_fields(&mut repaired)
-                && validate_explanation_card(input, &repaired).is_ok()
-            {
-                return Ok(repaired);
-            }
+        if source_sentence_only
+            && clear_source_sentence_fields(&mut card)
+            && validate_explanation_card(input, &card).is_ok()
+        {
+            return Ok(card);
         }
         return Err(format!(
             "ExplanationCard schema 错误：{}",
@@ -1215,9 +1213,11 @@ mod tests {
 
         assert_eq!(EXPLANATION_CARD_TOTAL_TIMEOUT, Duration::from_secs(10));
         assert_eq!(EXPLANATION_CARD_MAX_TRANSIENT_RETRIES, 1);
-        assert!(WORD_MAX_TOKENS < PARAGRAPH_MAX_TOKENS);
-        assert!(PHRASE_MAX_TOKENS < PARAGRAPH_MAX_TOKENS);
-        assert!(SENTENCE_MAX_TOKENS < PARAGRAPH_MAX_TOKENS);
+        const {
+            assert!(WORD_MAX_TOKENS < PARAGRAPH_MAX_TOKENS);
+            assert!(PHRASE_MAX_TOKENS < PARAGRAPH_MAX_TOKENS);
+            assert!(SENTENCE_MAX_TOKENS < PARAGRAPH_MAX_TOKENS);
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { reduceMotion, resizeCard } from "../cardMotion";
 import { languages, type ResolvedLanguage } from "../language";
 import { previewExample, type PreviewLanguage } from "./previewExamples";
@@ -7,10 +7,15 @@ import Icon from "./Icon";
 
 const previewLanguages = ["en", "ja", "ko"] as const;
 
-type Props = { target: ResolvedLanguage; motion: boolean; toggleMotion: () => void };
+type Props = {
+  target: ResolvedLanguage;
+  motion: boolean;
+  toggleMotion: () => void;
+  initialKind?: "word" | "sentence";
+};
 
-export default function SettingsPreview({ target, motion, toggleMotion }: Props) {
-  const [kind, setKind] = useState<"word" | "sentence">("word");
+function SettingsPreview({ target, motion, toggleMotion, initialKind = "word" }: Props) {
+  const [kind, setKind] = useState(initialKind);
   const [language, setLanguage] = useState<PreviewLanguage>("en");
   const [open, setOpen] = useState({ word: false, sentence: false });
   const [pinned, setPinned] = useState(false);
@@ -74,3 +79,5 @@ export default function SettingsPreview({ target, motion, toggleMotion }: Props)
     </aside>
   );
 }
+
+export default memo(SettingsPreview);

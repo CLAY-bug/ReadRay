@@ -1,4 +1,5 @@
 use crate::{deepseek_client::shared_http_client, pinned_cards, secret_store, DEEPSEEK_BASE_URL};
+use bytes::Bytes;
 use futures_util::future::{AbortHandle, Abortable};
 use serde_json::{json, Value};
 use std::{
@@ -15,7 +16,6 @@ const MAX_CLIP: usize = 2 * 1024 * 1024;
 const FRAME: usize = 24_000; // 每次最多取半秒，播放端控制读取速度。
 const STOPPED: &str = "speech_stopped";
 const INVALID: &str = "未收到完整语音，请重试。";
-type Pcm = Arc<[u8]>;
 static PLAYER: LazyLock<Mutex<Player>> = LazyLock::new(Default::default);
 
 // 预览录音与前端读取同一份文本。只允许逐字匹配，不能回退到付费合成。
@@ -27,7 +27,7 @@ macro_rules! preview_clip {
         )
     };
 }
-const PREVIEW_CLIPS: &[(&str, &[u8])] = &[
+static PREVIEW_CLIPS: &[(&str, &[u8])] = &[
     preview_clip!("word"),
     preview_clip!("sentence"),
     preview_clip!("word-ja"),
@@ -99,12 +99,12 @@ async fn connect(text: &str) -> Result<reqwest::Response, String> {
 
 #[derive(Default)]
 struct Cache {
-    entries: VecDeque<(String, Pcm)>,
+    entries: VecDeque<(String, Bytes)>,
     used: usize,
 }
 
 impl Cache {
-    fn get(&mut self, text: &str) -> Option<Pcm> {
+    fn get(&mut self, text: &str) -> Option<Bytes> {
         let index = self.entries.iter().position(|(key, _)| key == text)?;
         let item = self.entries.remove(index)?;
         let audio = item.1.clone();
@@ -112,7 +112,7 @@ impl Cache {
         Some(audio)
     }
 
-    fn insert(&mut self, text: &str, audio: Pcm) {
+    fn insert(&mut self, text: &str, audio: Bytes) {
         if audio.is_empty() || audio.len() > MAX_CLIP || self.get(text).is_some() {
             return;
         }
@@ -132,7 +132,7 @@ impl Cache {
 #[derive(Default)]
 struct Stream {
     response: Option<reqwest::Response>,
-    ready: Option<Pcm>,
+    ready: Option<Bytes>,
     buffer: Vec<u8>,
     base: usize,
     finished: bool,
@@ -158,7 +158,9 @@ impl Stream {
         self.response = None;
         self.finished = true;
         if self.base == 0 && length <= MAX_CLIP {
-            self.ready = Some(std::mem::take(&mut self.buffer).into());
+            // 只保留实际音频长度，避免让流式增长时的预留容量占用缓存预算。
+            let clip = std::mem::take(&mut self.buffer).into_boxed_slice();
+            self.ready = Some(Bytes::from(clip));
         }
         Ok(())
     }
@@ -208,7 +210,7 @@ struct Owner {
 
 struct Playback {
     owner: Owner,
-    text: String,
+    text: Arc<str>,
     stream: Arc<AsyncMutex<Stream>>,
     offset: usize,
     abort: Option<AbortHandle>,
@@ -235,11 +237,11 @@ impl Player {
                 .iter()
                 .find(|(source, _)| source.trim() == text)
                 .ok_or("没有对应的预览录音。")?;
-            Some(Pcm::from(bytes))
+            Some(Bytes::from_static(bytes))
         } else {
             if let Some(active) = self.active.as_mut() {
                 // 新卡片点了同一句，接手正在合成的流，从头播放，不再付费请求。
-                if active.text == text && active.offset < MAX_CLIP.saturating_sub(FRAME) {
+                if active.text.as_ref() == text && active.offset < MAX_CLIP.saturating_sub(FRAME) {
                     active.owner = owner;
                     active.offset = 0;
                     return Ok(());
@@ -249,7 +251,7 @@ impl Player {
         };
         self.active = Some(Playback {
             owner,
-            text,
+            text: text.into(),
             offset: 0,
             abort: None,
             stream: Arc::new(AsyncMutex::new(Stream {
@@ -398,7 +400,7 @@ mod tests {
         let where_ = selection_input("you", None, Some("where are you"));
         assert!(who != where_);
         let mut cache = Cache::default();
-        cache.insert(&who.query_text, Arc::from([1u8, 2]));
+        cache.insert(&who.query_text, Bytes::from_static(&[1, 2]));
         assert!(cache.get(&where_.query_text).is_some());
         assert_eq!(
             request(&who.query_text),
@@ -408,7 +410,7 @@ mod tests {
         );
         let sentence = spoken_text("  who   are\nyou ").unwrap();
         assert_eq!(sentence, "who are you");
-        cache.insert(&sentence, Arc::from([3u8, 4]));
+        cache.insert(&sentence, Bytes::from_static(&[3, 4]));
         for different in ["where are you", "Who are you", "who are you?"] {
             assert!(cache.get(different).is_none());
         }
@@ -419,7 +421,7 @@ mod tests {
     #[test]
     fn limits_apply_to_audio_and_keys_and_hot_entries_survive() {
         let mut cache = Cache::default();
-        let short: Pcm = Arc::from([3u8, 4]);
+        let short = Bytes::from_static(&[3, 4]);
         for i in 0..128 {
             cache.insert(&i.to_string(), short.clone());
         }
@@ -431,7 +433,7 @@ mod tests {
         assert!(cache.get("0").is_some());
         assert!(cache.get("1").is_none());
         let mut cache = Cache::default();
-        let large: Pcm = vec![0; MAX_CLIP].into();
+        let large = Bytes::from(vec![0; MAX_CLIP]);
         for key in ["a", "b", "c", "d"] {
             cache.insert(key, large.clone());
         }
@@ -500,6 +502,7 @@ mod tests {
                 assert!(offset > FRAME);
                 assert_eq!(offset, clip.len());
                 assert_eq!(stream.ready.as_deref(), Some(clip));
+                assert_eq!(stream.ready.as_ref().unwrap().as_ptr(), clip.as_ptr());
             }
             assert!(player.cache.entries.is_empty());
         });
@@ -520,6 +523,27 @@ mod tests {
         stream.append(4800, &[2]);
         stream.finish().unwrap();
         assert_eq!(stream.frame(4800).unwrap().unwrap(), vec![1, 2]);
+    }
+
+    #[test]
+    fn frame_boundaries_preserve_pcm_for_odd_and_even_network_chunks() {
+        let audio: Vec<u8> = (0..FRAME * 3 + 2).map(|i| i as u8).collect();
+        for size in [1, 4799, 4800, 4801, FRAME - 1, FRAME, FRAME + 1] {
+            let mut stream = Stream::default();
+            let mut played = Vec::new();
+            for chunk in audio.chunks(size) {
+                stream.append(played.len(), chunk);
+                while let Some(frame) = stream.frame(played.len()).unwrap() {
+                    assert!(frame.len().is_multiple_of(2) && frame.len() <= FRAME);
+                    played.extend(frame);
+                }
+            }
+            stream.finish().unwrap();
+            let tail = stream.frame(played.len()).unwrap().unwrap();
+            played.extend(tail);
+            assert_eq!(played, audio);
+            assert_eq!(stream.ready.as_deref(), Some(audio.as_slice()));
+        }
     }
 
     #[test]

@@ -45,8 +45,11 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, key, event| {
                     if settings::is_capture_key(app, key) {
-                        if event.state() == ShortcutState::Released {
-                            selection::launch(app, selection::Entry::Capture);
+                        match event.state() {
+                            ShortcutState::Pressed => capture::prepare_web_content(),
+                            ShortcutState::Released => {
+                                selection::launch(app, selection::Entry::Capture);
+                            }
                         }
                         return;
                     }

@@ -10,7 +10,7 @@ use futures_util::future::{AbortHandle, Abortable};
 use serde::Serialize;
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, WebviewWindow};
@@ -57,7 +57,7 @@ struct Session {
     sequence: u64,
     current: Option<Selection>,
     pinned: HashMap<String, Selection>,
-    cache: VecDeque<(CaptureInput, ExplanationCard)>,
+    cache: VecDeque<(CaptureInput, Arc<Translation>)>,
 }
 
 impl Session {
@@ -133,11 +133,13 @@ impl Session {
         self.sequence
     }
 
-    fn cached(&mut self, input: &CaptureInput) -> Option<ExplanationCard> {
+    fn cached(&mut self, input: &CaptureInput) -> Option<Arc<Translation>> {
         let i = self.cache.iter().position(|(key, _)| key == input)?;
-        let entry = self.cache.remove(i)?;
-        self.cache.push_front(entry);
-        Some(self.cache.front()?.1.clone())
+        if i != 0 {
+            let entry = self.cache.remove(i)?;
+            self.cache.push_front(entry);
+        }
+        Some(Arc::clone(&self.cache.front()?.1))
     }
 
     fn commit(
@@ -147,15 +149,20 @@ impl Session {
         revision: u64,
         input: CaptureInput,
         card: ExplanationCard,
-    ) -> Result<(), String> {
+    ) -> Result<Arc<Translation>, String> {
         if self.task(label, id)?.revision != revision {
             return Err(CANCELLED.into());
         }
+        // 返回值和缓存共用同一张不可变卡片，命中时无需在会话锁内复制长文本和例句。
+        let translation = Arc::new(Translation {
+            card,
+            target_language: input.direction()?.target(),
+        });
         // Two independent pinned cards can complete the same lookup concurrently.
         self.cache.retain(|(key, _)| key != &input);
-        self.cache.push_front((input, card));
+        self.cache.push_front((input, Arc::clone(&translation)));
         self.cache.truncate(CAPACITY);
-        Ok(())
+        Ok(translation)
     }
 }
 
@@ -612,7 +619,7 @@ pub async fn translate_selection(
     query: Option<String>,
     context: Option<String>,
     target_language: TargetLanguage,
-) -> Result<Translation, String> {
+) -> Result<Arc<Translation>, String> {
     ensure_reader(&window)?;
     let (handle, registration) = AbortHandle::new_pair();
     let label = window.label();
@@ -629,11 +636,8 @@ pub async fn translate_selection(
             task.input.clone()
         };
         input.target_language = target_language;
-        if let Some(card) = session.cached(&input) {
-            return Ok(Translation {
-                card,
-                target_language: input.direction()?.target(),
-            });
+        if let Some(translation) = session.cached(&input) {
+            return Ok(translation);
         }
         input
     };
@@ -645,12 +649,7 @@ pub async fn translate_selection(
     if handle.is_aborted() {
         return Err(CANCELLED.into());
     }
-    let target_language = input.direction()?.target();
-    session.commit(label, id, revision, input, card.clone())?;
-    Ok(Translation {
-        card,
-        target_language,
-    })
+    session.commit(label, id, revision, input, card)
 }
 
 #[tauri::command]
@@ -671,7 +670,7 @@ pub async fn read_image(
     )?;
     let key = key()?;
     let result = Abortable::new(
-        crate::vision::read(&image, target_language, &key),
+        crate::vision::read(image, target_language, &key),
         registration,
     )
     .await
@@ -816,7 +815,7 @@ mod tests {
         let mut key = input("a bank");
         key.target_language = TargetLanguage::ZhHans;
         let id = state.replace(key.clone(), rect(), 1, Entry::Selection, None);
-        state.commit("one", id, 0, key.clone(), card()).unwrap();
+        let original = state.commit("one", id, 0, key.clone(), card()).unwrap();
         for target in [
             TargetLanguage::En,
             TargetLanguage::Ja,
@@ -827,7 +826,12 @@ mod tests {
             assert!(state.cached(&key).is_none());
         }
         key.target_language = TargetLanguage::ZhHans;
-        assert!(state.cached(&key).is_some());
+        let hit = state.cached(&key).unwrap();
+        assert!(Arc::ptr_eq(&original, &hit));
+        assert_eq!(
+            serde_json::to_value(hit).unwrap(),
+            serde_json::json!({"card":card(), "targetLanguage":"zh-Hans"})
+        );
     }
 
     #[test]

@@ -467,6 +467,25 @@ test("拖选从两端补全整词，正反向一致，保留词间标点和原�
   assert.equal(lookupContext(repeated, "bank", range.start), "The river bank.");
 });
 
+test("所有 UTF-16 拖选端点都只补全与选区重叠的词", async () => {
+  const { wholeWords } = await vite.ssrLoadModule("/src/reading.ts");
+  for (const text of ["", "  🐋…", " C++\t.NET, 3.14\ncafé!", "🐋東京の犬。犬和猫，한글 e\u0301"]) {
+    const words = tokens(text);
+    for (let from = 0; from <= text.length; from++) {
+      for (let to = from; to <= text.length; to++) {
+        const hits = words.filter(w => from < to && w.index < to && w.index + w.text.length > from);
+        const first = hits[0], last = hits.at(-1);
+        const expected = first && {
+          first: words.indexOf(first), last: words.indexOf(last),
+          start: first.index, end: last.index + last.text.length,
+        };
+        assert.deepEqual(wholeWords(words, from, to), expected);
+        assert.deepEqual(wholeWords(words, to, from), expected);
+      }
+    }
+  }
+});
+
 test("目标语言仅提供自动和中英日韩，切换本地设置时同步更新预览", async t => {
   const { readTargetLanguage, languages } = await vite.ssrLoadModule("/src/language.ts");
   const previous = globalThis.window;
@@ -774,12 +793,13 @@ test("直接翻译只对明确启用的手动框选生效，临时预览不发�
   globalThis.window = {localStorage: {getItem: key => store.get(key), setItem: (key,value) => store.set(key,value)}};
   try {
     assert.equal(directCaptureEnabled(),false);
-    assert.equal(shouldTranslateCapture(true),false);
+    assert.equal(shouldTranslateCapture("direct"),false);
+    assert.equal(shouldTranslateCapture("confirmed"),true);
     saveDirectCapture(true);
-    assert.equal(shouldTranslateCapture(true),true);
-    assert.equal(shouldTranslateCapture(false),false);
+    assert.equal(shouldTranslateCapture("direct"),true);
+    assert.equal(shouldTranslateCapture("preview"),false);
     saveDirectCapture(false);
-    assert.equal(shouldTranslateCapture(true),false);
+    assert.equal(shouldTranslateCapture("direct"),false);
   } finally {
     if (previous === undefined) delete globalThis.window;
     else globalThis.window = previous;
